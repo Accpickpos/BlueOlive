@@ -1,8 +1,10 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { useMutation } from '@tanstack/react-query';
+import { useMutation, useQuery } from '@tanstack/react-query';
 import debtorsApi from '@/lib/debtorsApi';
+import { apiRequest } from '@/lib/api';
+import { useAuth } from '@/lib/useAuth';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card } from '@/components/ui/card';
@@ -57,6 +59,12 @@ const DEFAULT_FORM_DATA: DebtorCreateData = {
   d150: 0,
 };
 
+interface SalesmanUser {
+  id: number;
+  username: string;
+  name: string;
+}
+
 type FormData = DebtorCreateData & Partial<Pick<DebtorAccount, 'id' | 'created_at' | 'updated_at'>>;
 
 export default function DebtorAccountForm({
@@ -67,6 +75,22 @@ export default function DebtorAccountForm({
   const [formData, setFormData] = useState<FormData>(DEFAULT_FORM_DATA);
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState(false);
+  const { user } = useAuth();
+
+  const { data: salesmen = [] } = useQuery<SalesmanUser[]>({
+    queryKey: ['debtor-salesman-users'],
+    queryFn: async () => {
+      const res = await apiRequest('/api/v1/debtors/salesman-users/');
+      const body = (res as { data?: SalesmanUser[] })?.data ?? res;
+      return Array.isArray(body) ? body : [];
+    },
+    staleTime: 5 * 60 * 1000,
+  });
+
+  // New account: the salesman defaults to the user adding it. undefined
+  // means "not chosen yet"; null means explicitly no salesman.
+  const salesmanValue =
+    formData.salesman_user_id !== undefined ? formData.salesman_user_id : isEdit ? null : user?.id ?? null;
 
   // Sync formData when initialData changes
   useEffect(() => {
@@ -85,7 +109,7 @@ export default function DebtorAccountForm({
 
   const mutation = useMutation({
     mutationFn: async () => {
-      const submitData = prepareSubmitData(formData, isEdit);
+      const submitData = prepareSubmitData({ ...formData, salesman_user_id: salesmanValue }, isEdit);
 
       if (isEdit && initialData?.id) {
         return debtorsApi.accounts.update(initialData.id, submitData as DebtorEditData);
@@ -552,19 +576,36 @@ export default function DebtorAccountForm({
               </div>
 
               <div>
-                <label htmlFor="area_code" className="block text-sm font-medium mb-1">
-                  Sales Area
+                <label htmlFor="salesman_user_id" className="block text-sm font-medium mb-1">
+                  Salesman
                 </label>
-                <Input
-                  id="area_code"
-                  name="area_code"
-                  type="number"
-                  min="0"
-                  value={formData.area_code || 0}
-                  onChange={handleChange}
-                  placeholder="0"
+                <select
+                  id="salesman_user_id"
+                  name="salesman_user_id"
+                  value={salesmanValue ?? ''}
+                  onChange={(e) =>
+                    setFormData((prev) => ({
+                      ...prev,
+                      salesman_user_id: e.target.value === '' ? null : Number(e.target.value),
+                    }))
+                  }
                   disabled={mutation.isPending}
-                />
+                  className="w-full h-9 px-3 border border-input rounded-md text-sm bg-transparent"
+                >
+                  <option value="">No salesman</option>
+                  {salesmanValue != null && !salesmen.some((s) => s.id === salesmanValue) && (
+                    <option value={salesmanValue}>
+                      {formData.salesman_name || (user?.id === salesmanValue ? user.username : `User ${salesmanValue}`)}
+                    </option>
+                  )}
+                  {salesmen.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {s.name !== s.username ? ` (${s.username})` : ''}
+                      {s.id === user?.id ? ' – you' : ''}
+                    </option>
+                  ))}
+                </select>
               </div>
             </div>
 

@@ -127,7 +127,7 @@ export interface AgedBalanceSummary {
 export interface GRNLineItem {
   id?:               number;
   line_number?:      number;
-  stock_item:        number;  // FK to StockItem
+  stock_item:        string;  // FK to StockItem (pk = stock_code)
   stock_code?:       string;  // read-only
   quantity_received: number;
   unit_cost:         number;
@@ -261,8 +261,11 @@ export interface CreditorInvoiceCreateData {
 export interface CreditNoteLineItem {
   id?:               number;
   line_number?:      number;
-  stock_item:        number;
-  stock_code?:       string;
+  // A line is EITHER a stock return (stock_item) OR an expense return (expense_category).
+  stock_item?:            string | null;  // FK to StockItem (pk = stock_code)
+  stock_code?:            string;
+  expense_category?:      number | null;  // FK to ExpenseCategory
+  expense_category_name?: string;
   quantity_returned: number;
   unit_cost:         number;
   tax_code:          number;
@@ -362,10 +365,12 @@ export interface CreditorPaymentCreateData {
   transaction_date:       string;
   transaction_reference?: string;
   additional_reference?:  string;
-  amount_due:             number;
+  amount_due:             number;   // amount being settled (= paid + settlement discount)
   amount_paid:            number;
   payment_method?:        number | null;
   is_unallocated?:        boolean;
+  /** Ageing bucket the payment reduces: "0"=Current, "1"=30 … "5"=150, "6"=180+ days. */
+  age_period?:            '0' | '1' | '2' | '3' | '4' | '5' | '6';
 }
 
 export interface PaymentAllocation {
@@ -414,6 +419,8 @@ export interface CreditorJournalCreateData {
   additional_reference?:  string;
   journal_type:           'DJ' | 'CJ';
   journal_amount:         number;
+  /** Ageing bucket the full journal value is pinned to: "0"=Current … "6"=180+ days. */
+  age_period?:            '0' | '1' | '2' | '3' | '4' | '5' | '6';
 }
 
 // ============================================================================
@@ -507,10 +514,15 @@ export type RFCStatus = 'PE' | 'CR' | 'RE' | 'CA';
 export interface RFCLineItem {
   id?:                        number;
   line_number?:               number;
-  stock_item:                 number;
+  stock_item:                 string;  // FK to StockItem (pk = stock_code)
   stock_code?:                string;
   quantity_returned:          number;  // QTYRFC N(10,2)
   quantity_credited?:         number | null; // QTYCRED N(10,2)
+  // Read-only resolution tracking
+  quantity_replaced?:         number;
+  quantity_outstanding?:      number;
+  replacement_reference?:     string;
+  replacement_date?:          string | null;
   quantity_stock?:            number;  // QTY N(10,2)
   line_value:                 number;  // VAL N(12,2) — from DBF directly
   tax_code:                   number;
@@ -547,12 +559,78 @@ export interface RFC {
 
 export interface RFCCreateData {
   creditor:       number;
-  rfc_number:     string;
+  rfc_number?:    string;  // blank → next number assigned by the server
   return_date?:   string;
   date_sent?:     string;
   date_returned?: string;
   status?:        RFCStatus;
   line_items:     RFCLineItem[];
+}
+
+/** One RFC line as returned by the RFC Controls endpoints / reports. */
+export interface RFCLineRow {
+  rfc_line:             number;
+  rfc_id:               number;
+  rfc_number:           string;
+  status:               RFCStatus;
+  status_display:       string;
+  creditor:             number;
+  supplier_number:      string;
+  supplier_name:        string;
+  date_sent:            string | null;
+  date_returned:        string | null;
+  stock_code:           string;
+  description:          string;
+  department:           number | null;
+  department_name:      string;
+  quantity_returned:    number | string;
+  quantity_credited:    number | string;
+  quantity_replaced:    number | string;
+  quantity_outstanding: number | string;
+  unit_cost:            number | string;
+  tax_code:             number;
+  tax_rate:             number | string;
+  value_returned:       number | string;
+  value_outstanding:    number | string;
+  reason:               string;
+  purchase_date:        string | null;
+  supplier_reference:   string;
+  replacement_reference: string;
+}
+
+export interface RFCCreditReceivedData {
+  creditor:              number;
+  credit_date:           string;
+  document_number:       string;
+  inclusive_exclusive?:  'INC' | 'EXC';
+  additional_reference?: string;
+  lines: { rfc_line: number; quantity: number; unit_cost: number; tax_code: number }[];
+}
+
+export interface RFCReplacementReceivedData {
+  creditor:         number;
+  replacement_date: string;
+  document_number:  string;
+  lines: { rfc_line: number; quantity: number }[];
+}
+
+export interface RFCStatusReport {
+  rows:   RFCLineRow[];
+  totals: { quantity_returned: number | string; quantity_outstanding: number | string; value_outstanding: number | string };
+}
+
+export interface RFCValueReportTotals {
+  quantity_returned:    number | string;
+  value_returned:       number | string;
+  quantity_outstanding: number | string;
+  value_outstanding:    number | string;
+}
+
+export interface RFCValueReport {
+  period:       string;
+  generated_at: string;
+  departments:  (RFCValueReportTotals & { department: number | null; department_name: string; rows: RFCLineRow[] })[];
+  totals:       RFCValueReportTotals;
 }
 
 // ============================================================================

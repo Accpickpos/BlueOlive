@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal
 
 from apps.creditors.models import Creditor
@@ -827,6 +827,7 @@ class EnquiryAggregationTest(APITestCase):
             department=self.dept_a,
             debtor=self.debtor,
             transaction_date=today,
+            transaction_time="11:30:00",
             quantity_in=Decimal("3"),
             value=Decimal("30.00"),
         )
@@ -865,7 +866,9 @@ class EnquiryAggregationTest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         by_dept = {row["department_id"]: row for row in response.data}
         self.assertEqual(
-            Decimal(str(by_dept[self.dept_a.pk]["total_value"])), Decimal("100.00")
+            # 100.00 sold less the 30.00 customer return.
+            Decimal(str(by_dept[self.dept_a.pk]["total_value"])),
+            Decimal("70.00"),
         )
         self.assertEqual(
             Decimal(str(by_dept[self.dept_b.pk]["total_value"])), Decimal("400.00")
@@ -890,12 +893,10 @@ class EnquiryAggregationTest(APITestCase):
     def test_top_sellers_ordered_by_quantity(self):
         response = self.client.get(reverse("stocktransaction-top-sellers"))
         self.assertEqual(response.status_code, status.HTTP_200_OK)
-        # item_a sold quantity 10 (higher than item_b's 2), so ranks first
-        # despite item_b having the higher value.
+        # item_a sold net 7 (10 less a 3 return; higher than item_b's 2), so
+        # ranks first despite item_b having the higher value.
         self.assertEqual(response.data[0]["stock_item_id"], self.item_a.pk)
-        self.assertEqual(
-            Decimal(str(response.data[0]["total_quantity"])), Decimal("10")
-        )
+        self.assertEqual(Decimal(str(response.data[0]["total_quantity"])), Decimal("7"))
 
     def test_stock_item_transactions_debtor_filter(self):
         response = self.client.get(
@@ -925,9 +926,10 @@ class EnquiryAggregationTest(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         item_a_rows = [r for r in response.data if r["stock_item_id"] == self.item_a.pk]
         self.assertEqual(len(item_a_rows), 1)
-        # Original fixture SALE (10 @ value 100) + this one (4 @ value 40).
-        self.assertEqual(Decimal(str(item_a_rows[0]["total_quantity"])), Decimal("14"))
-        self.assertEqual(Decimal(str(item_a_rows[0]["total_value"])), Decimal("140.00"))
+        # Fixture SALE (10 @ 100) + this one (4 @ 40), less the fixture's
+        # customer return (3 @ 30).
+        self.assertEqual(Decimal(str(item_a_rows[0]["total_quantity"])), Decimal("11"))
+        self.assertEqual(Decimal(str(item_a_rows[0]["total_value"])), Decimal("110.00"))
 
     def test_received_returned_report(self):
         StockTransaction.objects.create(
@@ -1038,17 +1040,49 @@ class StockItemReportTest(APITestCase):
         self.assertEqual(len(results), 1)
         self.assertEqual(results[0]["stock_code"], "RPT001")
 
+    def test_summary_matches_items(self):
+        response = self.client.get(reverse("stockitem-summary"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        data = response.data
+        self.assertEqual(data["total_items"], 3)
+        self.assertEqual(data["active_items"], 3)
+        self.assertEqual(data["inactive_items"], 0)
+        # Same rule as /low-stock/: only RPT001 (available 0 <= reorder 5).
+        low = self.client.get(reverse("stockitem-low-stock")).data
+        low_results = low.get("results", low)
+        self.assertEqual(data["low_stock_count"], len(low_results))
+        self.assertEqual(data["low_stock_count"], 1)
+        self.assertEqual(data["out_of_stock_count"], 1)
+        # -2*10 + 100*20 + 10*5
+        self.assertAlmostEqual(data["total_value"], 2030.0)
+        self.assertIn("generated_at", data)
+
 
 @override_settings(
     CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
 )
 class MonthlyStatisticReportTest(APITestCase):
-    """Phase 5: StockMonthlyStatisticViewSet report actions."""
+    """
+    StockMonthlyStatisticViewSet report actions (by-department, by-item,
+    slow-movers). These aggregate live SALE / SALE_RETURN transactions -
+    StockMonthlyStatistic itself is never written when a sale is made.
+    """
 
     @classmethod
     def setUpTestData(cls):
         cls.dept_a = SalesDepartment.objects.create(number=22, name="Dept 22")
         cls.dept_b = SalesDepartment.objects.create(number=23, name="Dept 23")
+
+    def _sale(self, item, day, qty, value, unit_cost, tx_type="SALE"):
+        StockTransaction.objects.create(
+            transaction_type=tx_type,
+            stock_item=item,
+            transaction_date=day,
+            quantity_out=Decimal(qty) if tx_type == "SALE" else Decimal("0"),
+            quantity_in=Decimal(qty) if tx_type == "SALE_RETURN" else Decimal("0"),
+            value=Decimal(value),
+            unit_cost=Decimal(unit_cost),
+        )
 
     def setUp(self):
         self.mover = User.objects.create_user(
@@ -1066,105 +1100,562 @@ class MonthlyStatisticReportTest(APITestCase):
             stock_code="MS002", description="Slow Mover", department=self.dept_b
         )
         self.item_c = StockItem.objects.create(
-            stock_code="MS003",
-            description="Slow Mover Two Months",
-            department=self.dept_b,
+            stock_code="MS003", description="Never Sold", department=self.dept_b
         )
 
-        # item_a: strong sales across 2 months.
-        StockMonthlyStatistic.objects.create(
-            stock_item=self.item_a,
-            year=2026,
-            month=1,
-            quantity_sold=Decimal("100"),
-            value_sold=Decimal("1000.00"),
-            profit_value=Decimal("400.00"),
-        )
-        StockMonthlyStatistic.objects.create(
-            stock_item=self.item_a,
-            year=2026,
-            month=2,
-            quantity_sold=Decimal("120"),
-            value_sold=Decimal("1200.00"),
-            profit_value=Decimal("480.00"),
-        )
-        # item_c: consistently slow across 2 months — the regression case
-        # for the GROUP BY fragmentation bug (Meta.ordering leaking into
-        # the aggregation, which would incorrectly split this into 2 rows
-        # of "1 month, avg 2" instead of 1 row of "2 months, avg 2").
-        StockMonthlyStatistic.objects.create(
-            stock_item=self.item_c,
-            year=2026,
-            month=1,
-            quantity_sold=Decimal("2"),
-            value_sold=Decimal("40.00"),
-            profit_value=Decimal("10.00"),
-        )
-        StockMonthlyStatistic.objects.create(
-            stock_item=self.item_c,
-            year=2026,
-            month=2,
-            quantity_sold=Decimal("2"),
-            value_sold=Decimal("40.00"),
-            profit_value=Decimal("10.00"),
-        )
-        # item_b: barely sells, only 1 month of data in the year.
-        StockMonthlyStatistic.objects.create(
-            stock_item=self.item_b,
-            year=2026,
-            month=1,
-            quantity_sold=Decimal("2"),
-            value_sold=Decimal("40.00"),
-            profit_value=Decimal("10.00"),
-        )
+        # item_a: 100 @ R10 (cost R6) in Jan, 120 @ R10 (cost R6) in Feb,
+        # and a return of 10 in Feb.
+        self._sale(self.item_a, date(2025, 1, 10), "100", "1000.00", "6.00")
+        self._sale(self.item_a, date(2025, 2, 10), "120", "1200.00", "6.00")
+        self._sale(self.item_a, date(2025, 2, 20), "10", "100.00", "6.00", "SALE_RETURN")
+        # item_b: 2 units in Jan.
+        self._sale(self.item_b, date(2025, 1, 15), "2", "40.00", "15.00")
+        # Another year - must not be counted in 2025.
+        self._sale(self.item_b, date(2024, 6, 1), "50", "1000.00", "15.00")
 
-    def test_by_department_nets_cost_from_profit(self):
+    def test_by_department_nets_returns_and_cost(self):
         response = self.client.get(
-            reverse("stockmonthlystatistic-by-department"), {"year": 2026}
+            reverse("stockmonthlystatistic-by-department"), {"year": 2025}
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         by_dept = {row["department_id"]: row for row in response.data}
-        dept_a_row = by_dept[self.dept_a.pk]
-        # total_sales = 1000+1200=2200, total_profit=400+480=880, cost=2200-880=1320
-        self.assertEqual(Decimal(str(dept_a_row["total_sales"])), Decimal("2200.00"))
-        self.assertEqual(Decimal(str(dept_a_row["total_profit"])), Decimal("880.00"))
-        self.assertEqual(Decimal(str(dept_a_row["total_cost"])), Decimal("1320.00"))
+        row = by_dept[self.dept_a.pk]
+        # sales 1000 + 1200 - 100 = 2100; cost 6 x (100 + 120 - 10) = 1260
+        self.assertEqual(Decimal(str(row["total_sales"])), Decimal("2100.00"))
+        self.assertEqual(Decimal(str(row["total_cost"])), Decimal("1260.00"))
+        self.assertEqual(Decimal(str(row["total_profit"])), Decimal("840.00"))
+        self.assertEqual(row["item_count"], 1)
+        self.assertEqual(Decimal(str(by_dept[self.dept_b.pk]["total_sales"])), Decimal("40.00"))
 
     def test_by_item_with_monthly_trend(self):
         response = self.client.get(
             reverse("stockmonthlystatistic-by-item"),
-            {"year": 2026, "stock_item": self.item_a.pk},
+            {"year": 2025, "stock_item": self.item_a.pk},
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data["by_item"]), 1)
-        self.assertEqual(len(response.data["by_month"]), 2)
-        months = {row["month"] for row in response.data["by_month"]}
-        self.assertEqual(months, {1, 2})
+        item = response.data["by_item"][0]
+        self.assertEqual(item["stock_item_id"], self.item_a.pk)
+        self.assertEqual(item["description"], "Fast Mover")
+        self.assertEqual(Decimal(str(item["total_quantity"])), Decimal("210"))
+        months = {row["month"]: row for row in response.data["by_month"]}
+        self.assertEqual(set(months), {1, 2})
+        self.assertEqual(Decimal(str(months[2]["total_sales"])), Decimal("1100.00"))
 
-    def test_slow_movers_uses_actual_months_not_fixed_12(self):
-        # item_b: total_quantity=2 over 1 month of data -> avg=2.0, not 2/12=0.17
+    def test_by_item_lists_every_sold_item_without_filter(self):
+        response = self.client.get(reverse("stockmonthlystatistic-by-item"), {"year": 2025})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        codes = [r["stock_item_id"] for r in response.data["by_item"]]
+        self.assertEqual(codes, [self.item_a.pk, self.item_b.pk])  # by sales desc
+        self.assertEqual(response.data["by_month"], [])
+
+    def test_slow_movers_includes_unsold_items_over_full_past_year(self):
         response = self.client.get(
             reverse("stockmonthlystatistic-slow-movers"),
-            {"year": 2026, "threshold": "3"},
+            {"year": 2025, "threshold": "3"},
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         by_item = {row["stock_item_id"]: row for row in response.data}
-        self.assertIn(self.item_b.pk, by_item)
-        self.assertNotIn(self.item_a.pk, by_item)  # avg 110/month, well above threshold
-        self.assertEqual(by_item[self.item_b.pk]["avg_monthly_sales"], 2.0)
-        self.assertEqual(by_item[self.item_b.pk]["months_with_data"], 1)
+        self.assertNotIn(self.item_a.pk, by_item)  # 210 / 12 = 17.5 per month
+        # item_b: 2 units over a past year -> 2 / 12
+        self.assertEqual(by_item[self.item_b.pk]["avg_monthly_sales"], round(2 / 12, 2))
+        self.assertEqual(by_item[self.item_b.pk]["months_with_data"], 12)
+        self.assertEqual(str(by_item[self.item_b.pk]["last_sale_date"]), "2025-01-15")
+        # item_c never sold: slowest mover, listed first.
+        self.assertEqual(response.data[0]["stock_item_id"], self.item_c.pk)
+        self.assertEqual(by_item[self.item_c.pk]["avg_monthly_sales"], 0.0)
+        self.assertIsNone(by_item[self.item_c.pk]["last_sale_date"])
 
-        # item_c: 2 months of quantity_sold=2 each must collapse into ONE
-        # row (total_quantity=4, months_with_data=2, avg=2.0) — regression
-        # guard for the GROUP BY fragmentation bug (StockMonthlyStatistic's
-        # Meta.ordering leaking year/month into the aggregation, which
-        # would otherwise produce two separate rows for this one item).
-        self.assertIn(self.item_c.pk, by_item)
-        self.assertEqual(
-            len([r for r in response.data if r["stock_item_id"] == self.item_c.pk]), 1
+
+@override_settings(
+    CACHES={"default": {"BACKEND": "django.core.cache.backends.locmem.LocMemCache"}}
+)
+class StockEnquiryCompletionTest(APITestCase):
+    """
+    Manual §3.3 enquiries: GP on aggregates, Stock Contribution modes,
+    Sales Departments monthly, Salesman/Area, Purchase History tax totals,
+    Top Sellers by value, Bulk Sales and Stock Item History filters.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        from apps.settings.models import SalesArea
+
+        from .models import ShrinkWrap
+
+        cls.tax = TaxCode.objects.create(
+            code=1, description="VAT 15%", rate=Decimal("15.00")
         )
-        self.assertEqual(
-            Decimal(str(by_item[self.item_c.pk]["total_quantity"])), Decimal("4")
+        cls.dept_a = SalesDepartment.objects.create(number=20, name="Groceries")
+        cls.dept_b = SalesDepartment.objects.create(number=21, name="Hardware")
+        cls.supplier = Creditor.objects.create(supplier_number="S200", name="Acme")
+        cls.area = SalesArea.objects.create(number=7, name="John Rep")
+        cls.debtor = Debtor.objects.create(dno=3001, dname="Area Debtor", darea=7)
+
+        cls.item_a = StockItem.objects.create(
+            stock_code="EC001",
+            description="Bulk Box",
+            department=cls.dept_a,
+            supplier=cls.supplier,
+            tax_code=cls.tax,
+            cost_price=Decimal("6.00"),
+            selling_price_1=Decimal("10.00"),
+            quantity_on_hand=Decimal("5"),
         )
-        self.assertEqual(by_item[self.item_c.pk]["months_with_data"], 2)
-        self.assertEqual(by_item[self.item_c.pk]["avg_monthly_sales"], 2.0)
+        cls.item_b = StockItem.objects.create(
+            stock_code="EC002",
+            description="Single",
+            department=cls.dept_b,
+            cost_price=Decimal("50.00"),
+            selling_price_1=Decimal("100.00"),
+            quantity_on_hand=Decimal("-2"),
+        )
+        ShrinkWrap.objects.create(
+            shrink_pack_code=cls.item_b,
+            bulk_pack_code=cls.item_a,
+            invoice_bulk_value=Decimal("12"),
+        )
+
+        cls.today = timezone.localdate()
+        # item_a: 10 sold for R100 (cost R6 each) to the area debtor at 09:15.
+        StockTransaction.objects.create(
+            transaction_type="SALE",
+            stock_item=cls.item_a,
+            department=cls.dept_a,
+            debtor=cls.debtor,
+            transaction_date=cls.today,
+            transaction_time="09:15:00",
+            created_by="enq_complete",
+            quantity_out=Decimal("10"),
+            unit_cost=Decimal("6.00"),
+            value=Decimal("100.00"),
+        )
+        # item_b: 2 sold for R300 (cost R50 each), cash sale at 14:00.
+        StockTransaction.objects.create(
+            transaction_type="SALE",
+            stock_item=cls.item_b,
+            department=cls.dept_b,
+            transaction_date=cls.today,
+            transaction_time="14:00:00",
+            quantity_out=Decimal("2"),
+            unit_cost=Decimal("50.00"),
+            value=Decimal("300.00"),
+        )
+        # 20 received @ R6, taxed via the stock item's tax code.
+        StockTransaction.objects.create(
+            transaction_type="INCOMING",
+            stock_item=cls.item_a,
+            supplier=cls.supplier,
+            transaction_date=cls.today,
+            quantity_in=Decimal("20"),
+            unit_cost=Decimal("6.00"),
+        )
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="enq_complete",
+            email="enq_complete@example.com",
+            password="x",  # nosec B106
+            is_superuser=True,
+        )
+        self.client.force_authenticate(self.user)
+
+    def test_top_sellers_carries_profit_and_qoh(self):
+        response = self.client.get(reverse("stocktransaction-top-sellers"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        first = response.data[0]
+        self.assertEqual(first["stock_item_id"], "EC001")  # 10 units > 2
+        self.assertEqual(first["gross_profit"], Decimal("40.00"))  # 100 - 60
+        self.assertEqual(first["gross_profit_pct"], 40.0)
+        self.assertEqual(Decimal(str(first["quantity_on_hand"])), Decimal("5"))
+
+    def test_top_sellers_by_value_and_item_supplier(self):
+        response = self.client.get(
+            reverse("stocktransaction-top-sellers"), {"by": "value"}
+        )
+        self.assertEqual(response.data[0]["stock_item_id"], "EC002")  # R300 > R100
+        response = self.client.get(
+            reverse("stocktransaction-top-sellers"),
+            {"item_supplier": self.supplier.pk},
+        )
+        self.assertEqual([r["stock_item_id"] for r in response.data], ["EC001"])
+
+    def test_contribution_department_units(self):
+        response = self.client.get(
+            reverse("stocktransaction-contribution-analysis"),
+            {"mode": "department_units"},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        rows = {r["name"]: r for r in response.data["rows"]}
+        self.assertEqual(rows["Hardware"]["gross_profit"], Decimal("200.00"))
+        self.assertEqual(rows["Hardware"]["pct_of_value"], 75.0)  # 300 / 400
+        self.assertEqual(response.data["totals"]["gross_profit"], Decimal("240.00"))
+
+    def test_contribution_supplier_units_unassigned(self):
+        response = self.client.get(
+            reverse("stocktransaction-contribution-analysis"),
+            {"mode": "supplier_units"},
+        )
+        names = {r["name"] for r in response.data["rows"]}
+        self.assertEqual(names, {"Acme", "Unassigned"})
+
+    def test_contribution_department_holding(self):
+        url = reverse("stocktransaction-contribution-analysis")
+        response = self.client.get(
+            url, {"mode": "department_holding", "valuation": "C"}
+        )
+        rows = {r["name"]: r for r in response.data["rows"]}
+        # Cost valuation: sold at cost, on hand at cost_price.
+        self.assertEqual(rows["Groceries"]["value_sold"], Decimal("60.00"))
+        self.assertEqual(rows["Groceries"]["value_on_hand"], Decimal("30.00"))
+        self.assertEqual(rows["Hardware"]["value_on_hand"], Decimal("-100.00"))
+
+        response = self.client.get(
+            url,
+            {"mode": "department_holding", "valuation": "S", "include_negative": "N"},
+        )
+        rows = {r["name"]: r for r in response.data["rows"]}
+        self.assertEqual(rows["Groceries"]["value_on_hand"], Decimal("50.00"))
+        self.assertEqual(rows["Hardware"]["value_on_hand"], Decimal("0"))
+        self.assertEqual(rows["Hardware"]["value_sold"], Decimal("300.00"))
+
+    def test_contribution_nets_returns_and_uses_item_department(self):
+        """
+        A POS-style return (SALE_RETURN) nets off sales, and lines with no
+        department are grouped and filtered under the stock item's.
+        """
+        StockTransaction.objects.create(
+            transaction_type="SALE",
+            stock_item=self.item_b,  # Hardware, no department on the line
+            transaction_date=self.today,
+            quantity_out=Decimal("1"),
+            unit_cost=Decimal("50.00"),
+            value=Decimal("150.00"),
+        )
+        StockTransaction.objects.create(
+            transaction_type="SALE_RETURN",
+            stock_item=self.item_b,
+            transaction_date=self.today,
+            quantity_in=Decimal("1"),
+            unit_cost=Decimal("50.00"),
+            value=Decimal("150.00"),
+        )
+        StockTransaction.objects.create(
+            transaction_type="SALE",
+            stock_item=self.item_a,  # Groceries, no department on the line
+            transaction_date=self.today,
+            quantity_out=Decimal("5"),
+            unit_cost=Decimal("6.00"),
+            value=Decimal("50.00"),
+        )
+        url = reverse("stocktransaction-contribution-analysis")
+        response = self.client.get(url, {"mode": "department_units"})
+        rows = {r["name"]: r for r in response.data["rows"]}
+        self.assertNotIn("Unassigned", rows)
+        # Hardware: 2 + 1 - 1 units, R300 + 150 - 150.
+        self.assertEqual(rows["Hardware"]["total_quantity"], Decimal("2"))
+        self.assertEqual(rows["Hardware"]["total_value"], Decimal("300.00"))
+        self.assertEqual(rows["Hardware"]["gross_profit"], Decimal("200.00"))
+        # Groceries: 10 + 5 units, R100 + 50, cost 15 x 6.
+        self.assertEqual(rows["Groceries"]["total_value"], Decimal("150.00"))
+        self.assertEqual(rows["Groceries"]["gross_profit"], Decimal("60.00"))
+
+        response = self.client.get(
+            reverse("stocktransaction-top-sellers"),
+            {"department": self.dept_a.pk},
+        )
+        self.assertEqual(response.data[0]["total_quantity"], Decimal("15"))
+
+    def test_contribution_rejects_unknown_mode(self):
+        response = self.client.get(
+            reverse("stocktransaction-contribution-analysis"), {"mode": "nope"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_sales_trends_item_vs_previous_year(self):
+        last_year = self.today.replace(year=self.today.year - 1, day=1)
+        StockTransaction.objects.create(
+            transaction_type="SALE",
+            stock_item=self.item_a,
+            transaction_date=last_year.replace(month=self.today.month),
+            quantity_out=Decimal("4"),
+            unit_cost=Decimal("6.00"),
+            value=Decimal("50.00"),
+        )
+        url = reverse("stocktransaction-sales-trends")
+        response = self.client.get(url, {"stock_item": "EC001"})
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["description"], "Bulk Box")
+        month = response.data["months"][self.today.month - 1]
+        self.assertEqual(month["total_value"], Decimal("100.00"))
+        self.assertEqual(month["gross_profit"], Decimal("40.00"))
+        self.assertEqual(month["previous_value"], Decimal("50.00"))
+        self.assertEqual(month["value_change_pct"], 100.0)  # R50 -> R100
+        self.assertEqual(response.data["ytd"]["total_quantity"], Decimal("10"))
+        self.assertEqual(response.data["previous_ytd"]["total_quantity"], Decimal("4"))
+
+        # All items: both fixture sales this year.
+        response = self.client.get(url)
+        self.assertEqual(response.data["ytd"]["total_value"], Decimal("400.00"))
+
+        response = self.client.get(url, {"stock_item": "NOPE"})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_sales_by_department_monthly(self):
+        response = self.client.get(
+            reverse("stocktransaction-sales-by-department-monthly"),
+            {"department": self.dept_a.pk, "year": self.today.year},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(len(response.data["months"]), 12)
+        month = response.data["months"][self.today.month - 1]
+        self.assertEqual(month["total_value"], Decimal("100.00"))
+        self.assertEqual(month["pct_of_total_sales"], 25.0)
+        self.assertEqual(response.data["ytd"]["gross_profit"], Decimal("40.00"))
+
+    def test_sales_purchase_statistics_all_departments(self):
+        response = self.client.get(
+            reverse("stocktransaction-sales-purchase-statistics"),
+            {"year": self.today.year},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        depts = {d["name"]: d for d in response.data["departments"]}
+        self.assertEqual(set(depts), {"Groceries", "Hardware"})
+        groceries = depts["Groceries"]
+        self.assertEqual(len(groceries["months"]), 12)
+        month = groceries["months"][self.today.month - 1]
+        self.assertEqual(month["sales_value"], Decimal("100.00"))
+        self.assertEqual(month["pct_of_total_sales"], 25.0)  # 100 / 400
+        self.assertEqual(month["purchase_value"], Decimal("120.00"))  # 20 x R6
+        # Holding R30 (5 x R6) less this month's net +10 units x R6.
+        self.assertEqual(month["opening_stock"], Decimal("-30.00"))
+        self.assertEqual(month["sales_quantity"], Decimal("10"))
+        self.assertEqual(month["purchase_quantity"], Decimal("20"))
+        self.assertEqual(month["opening_quantity"], Decimal("-5"))  # 5 - (20 - 10)
+        self.assertEqual(groceries["totals"]["sales_quantity"], Decimal("10"))
+        self.assertEqual(groceries["totals"]["purchase_quantity"], Decimal("20"))
+        self.assertEqual(groceries["totals"]["sales_value"], Decimal("100.00"))
+        self.assertEqual(groceries["totals"]["pct_of_total_sales"], 25.0)
+
+        # Hardware: holding -R100 (-2 x R50) less -2 sold => R0 opening.
+        hardware = depts["Hardware"]["months"][self.today.month - 1]
+        self.assertEqual(hardware["opening_stock"], Decimal("0.00"))
+        self.assertEqual(hardware["sales_pct_opening_stock"], 0.0)
+
+        all_month = response.data["all_departments"]["months"][self.today.month - 1]
+        self.assertEqual(all_month["sales_value"], Decimal("400.00"))
+        self.assertEqual(all_month["pct_of_total_sales"], 100.0)
+        self.assertEqual(all_month["sales_quantity"], Decimal("12"))
+        self.assertEqual(
+            response.data["all_departments"]["totals"]["purchase_value"],
+            Decimal("120.00"),
+        )
+
+    def test_salesman_analysis_by_logged_in_user(self):
+        self.user.first_name, self.user.last_name = "Jane", "Rep"
+        self.user.save()
+        # "me" resolves to the requesting user, who rang up item_a's sale.
+        response = self.client.get(
+            reverse("stocktransaction-salesman-analysis"), {"salesman": "me"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["salesman"], "enq_complete")
+        self.assertEqual(response.data["salesman_name"], "Jane Rep")
+        rows = {r["name"]: r for r in response.data["salesmen"]}
+        self.assertEqual(rows["Jane Rep"]["total_value"], Decimal("100.00"))
+        self.assertEqual(rows["Unassigned"]["total_value"], Decimal("300.00"))
+        self.assertEqual(response.data["ytd"]["pct_of_total_sales"], 25.0)
+        # Each summary row carries a Jan..Dec value series for the month grid.
+        series = rows["Jane Rep"]["monthly_values"]
+        self.assertEqual(len(series), 12)
+        self.assertEqual(series[self.today.month - 1], Decimal("100.00"))
+        self.assertEqual(sum(series), Decimal("100.00"))
+        self.assertEqual(sum(rows["Unassigned"]["monthly_values"]), Decimal("300.00"))
+
+    def test_salesman_items_split_by_salesman(self):
+        response = self.client.get(reverse("stocktransaction-salesman-items"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # Ordered by value: EC002 (R300, unassigned) then EC001 (R100, me).
+        self.assertEqual(
+            [r["stock_item_id"] for r in response.data["rows"]], ["EC002", "EC001"]
+        )
+        ec001 = response.data["rows"][1]
+        self.assertEqual(ec001["by_salesman"]["enq_complete"]["quantity"], Decimal("10"))
+        self.assertEqual(ec001["by_salesman"]["enq_complete"]["value"], Decimal("100.00"))
+        self.assertEqual(ec001["gross_profit"], Decimal("40.00"))
+        self.assertEqual(ec001["pct_of_total_sales"], 25.0)
+        ec002 = response.data["rows"][0]
+        self.assertEqual(ec002["by_salesman"][""]["quantity"], Decimal("2"))
+        cols = {c["key"]: c for c in response.data["salesmen"]}
+        self.assertEqual(cols[""]["name"], "Unassigned")
+        self.assertEqual(cols["enq_complete"]["total_quantity"], Decimal("10"))
+        self.assertEqual(response.data["totals"]["total_value"], Decimal("400.00"))
+
+    def test_salesman_items_scoped_to_salesman_and_month(self):
+        url = reverse("stocktransaction-salesman-items")
+        response = self.client.get(url, {"salesman": "me"})
+        self.assertEqual(response.data["salesman"], "enq_complete")
+        self.assertEqual(
+            [r["stock_item_id"] for r in response.data["rows"]], ["EC001"]
+        )
+        self.assertEqual(response.data["rows"][0]["pct_of_total_sales"], 100.0)
+        other_month = self.today.month % 12 + 1
+        response = self.client.get(url, {"month": other_month})
+        self.assertEqual(response.data["rows"], [])
+        response = self.client.get(url, {"month": 13})
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        response = self.client.get(url, {"search": "bulk"})
+        self.assertEqual(
+            [r["stock_item_id"] for r in response.data["rows"]], ["EC001"]
+        )
+
+    def test_salesmen_list_includes_current_user(self):
+        response = self.client.get(reverse("stocktransaction-salesmen"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        me = [r for r in response.data if r["is_me"]]
+        self.assertEqual([r["username"] for r in me], ["enq_complete"])
+
+    def test_item_history_salesman_filter(self):
+        url = reverse("stockitem-transactions", args=["EC001"])
+        response = self.client.get(url, {"types": "SALE", "salesman": "me"})
+        self.assertEqual(len(response.data.get("results", response.data)), 1)
+        response = self.client.get(url, {"types": "SALE", "salesman": "nobody"})
+        self.assertEqual(len(response.data.get("results", response.data)), 0)
+
+    def test_hourly_analysis_has_profit(self):
+        response = self.client.get(reverse("stocktransaction-hourly-analysis"))
+        hours = {r["hour"]: r for r in response.data}
+        self.assertEqual(hours[9]["gross_profit"], Decimal("40.00"))
+        self.assertEqual(hours[14]["gross_profit"], Decimal("200.00"))
+
+    def test_hourly_analysis_falls_back_to_created_time_for_live_sales(self):
+        """
+        POS lines posted before transaction_time was recorded use the hour
+        they were created - but only when created on the sale date.
+        """
+        from django.utils import timezone as tz
+
+        StockTransaction.objects.create(
+            transaction_type="SALE",
+            stock_item=self.item_a,
+            transaction_date=self.today,
+            quantity_out=Decimal("1"),
+            unit_cost=Decimal("6.00"),
+            value=Decimal("10.00"),
+        )
+        # Imported history: no time, created long after its sale date.
+        StockTransaction.objects.create(
+            transaction_type="SALE",
+            stock_item=self.item_a,
+            transaction_date=self.today - timedelta(days=400),
+            quantity_out=Decimal("1"),
+            value=Decimal("999.00"),
+        )
+        response = self.client.get(reverse("stocktransaction-hourly-analysis"))
+        hours = {r["hour"]: r for r in response.data}
+        now_hour = tz.localtime().hour
+        self.assertIn(now_hour, hours)
+        # Plus a fixture sale if the test happens to run in its hour.
+        fixture_sales = {9: Decimal("100.00"), 14: Decimal("300.00")}
+        expected = Decimal("10.00") + fixture_sales.get(now_hour, Decimal("0"))
+        self.assertEqual(hours[now_hour]["total_value"], expected)
+        self.assertEqual(
+            sum(r["total_value"] for r in response.data), Decimal("410.00")
+        )  # the imported R999 line is excluded
+
+    def test_purchase_history_tax_split_and_totals(self):
+        response = self.client.get(reverse("stocktransaction-purchase-history"))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        row = response.data["results"][0]
+        self.assertEqual(row["value_excl"], Decimal("120.00"))  # 20 x 6
+        self.assertEqual(row["tax_value"], Decimal("18.00"))  # 15%
+        self.assertEqual(row["value_incl"], Decimal("138.00"))
+        self.assertEqual(row["supplier_name"], "Acme")
+        self.assertEqual(response.data["totals"]["value_incl"], Decimal("138.00"))
+
+        response = self.client.get(
+            reverse("stocktransaction-purchase-history"), {"totals_only": "1"}
+        )
+        self.assertNotIn("results", response.data)
+        self.assertEqual(response.data["totals"]["transaction_count"], 1)
+
+    def test_bulk_sales_only_bulk_items(self):
+        response = self.client.get(
+            reverse("stocktransaction-bulk-sales"), {"group_by": "department"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        rows = response.data["rows"]
+        self.assertEqual([r["stock_item_id"] for r in rows], ["EC001"])
+        self.assertEqual(rows[0]["group_name"], "Groceries")
+        self.assertEqual(response.data["totals"]["total_value"], Decimal("100.00"))
+
+    def test_item_history_area_and_types_filters(self):
+        url = reverse("stockitem-transactions", args=["EC001"])
+        response = self.client.get(url, {"types": "SALE,SALE_RETURN", "area": 7})
+        results = response.data.get("results", response.data)
+        self.assertEqual(len(results), 1)
+        self.assertEqual(results[0]["debtor_name"], "Area Debtor")
+
+        response = self.client.get(url, {"types": "INCOMING,RETURN"})
+        results = response.data.get("results", response.data)
+        self.assertEqual([r["transaction_type"] for r in results], ["INCOMING"])
+
+    def test_item_history_debtor_account_number_filter(self):
+        url = reverse("stockitem-transactions", args=["EC001"])
+        response = self.client.get(url, {"types": "SALE", "debtor_no": 3001})
+        self.assertEqual(len(response.data.get("results", response.data)), 1)
+        response = self.client.get(url, {"types": "SALE", "debtor_no": 9999})
+        self.assertEqual(len(response.data.get("results", response.data)), 0)
+
+    def test_item_movements_running_balance(self):
+        # QOH is 5 now; today's movements are +20 in and -10 out, so the
+        # balance brought forward at the start of today is 5 - (20 - 10) = -5.
+        response = self.client.get(
+            reverse("stockitem-movements", args=["EC001"]),
+            {"date_from": self.today.isoformat()},
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["balance_bfwd"], Decimal("-5"))
+        self.assertEqual(response.data["total_in"], Decimal("20"))
+        self.assertEqual(response.data["total_out"], Decimal("10"))
+        self.assertEqual(response.data["balance_cfwd"], Decimal("5"))
+        self.assertEqual(response.data["rows"][-1]["balance"], Decimal("5"))
+
+    def test_item_adjacent_codes(self):
+        response = self.client.get(reverse("stockitem-adjacent", args=["EC001"]))
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["next"], "EC002")
+        self.assertNotEqual(response.data["previous"], "EC001")
+        response = self.client.get(reverse("stockitem-adjacent", args=["EC002"]))
+        self.assertEqual(response.data["previous"], "EC001")
+
+    def test_item_purchases_by_month(self):
+        StockTransaction.objects.create(
+            transaction_type="RETURN",
+            stock_item=self.item_a,
+            supplier=self.supplier,
+            transaction_date=self.today,
+            quantity_out=Decimal("5"),
+            unit_cost=Decimal("6.00"),
+        )
+        response = self.client.get(
+            reverse("stockitem-purchases-by-month", args=["EC001"])
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        row = response.data[0]
+        self.assertEqual(
+            (row["year"], row["month"]), (self.today.year, self.today.month)
+        )
+        self.assertEqual(row["quantity"], Decimal("15"))  # 20 in - 5 returned
+        self.assertEqual(row["value"], Decimal("90.00"))
+
+    def test_item_detail_has_supplier_names(self):
+        response = self.client.get(reverse("stockitem-detail", args=["EC001"]))
+        self.assertEqual(response.data["supplier_name"], "Acme")
+        self.assertEqual(Decimal(str(response.data["tax_rate"])), Decimal("15.00"))
+
+    def test_item_movements_rejects_bad_date(self):
+        response = self.client.get(
+            reverse("stockitem-movements", args=["EC001"]), {"date_from": "nope"}
+        )
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)

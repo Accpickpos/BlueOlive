@@ -35,7 +35,7 @@ export default function AgeAnalysisDisplay({ ageAnalysis }: AgeAnalysisDisplayPr
                   }}
                 />
               </div>
-              <div className="text-xs text-gray-500 mt-1">{bucket.percentage?.toFixed(1)}%</div>
+              <div className="text-xs text-gray-500 mt-1">{Number(bucket.percentage ?? 0).toFixed(1)}%</div>
             </div>
           ))}
         </div>
@@ -58,7 +58,7 @@ export default function AgeAnalysisDisplay({ ageAnalysis }: AgeAnalysisDisplayPr
           <div className="flex justify-between">
             <span className="text-sm font-semibold">Credit Used</span>
             <span className="text-sm font-bold text-orange-600">
-              {ageAnalysis.utilization_percentage?.toFixed(1)}%
+              {Number(ageAnalysis.utilization_percentage ?? 0).toFixed(1)}%
             </span>
           </div>
         )}
@@ -67,7 +67,7 @@ export default function AgeAnalysisDisplay({ ageAnalysis }: AgeAnalysisDisplayPr
       {ageAnalysis.days_sales_outstanding && (
         <div className="bg-blue-50 p-3 rounded">
           <p className="text-xs text-gray-600">Days Sales Outstanding</p>
-          <p className="text-2xl font-bold text-blue-600">{ageAnalysis.days_sales_outstanding?.toFixed(0)}</p>
+          <p className="text-2xl font-bold text-blue-600">{Number(ageAnalysis.days_sales_outstanding ?? 0).toFixed(0)}</p>
           <p className="text-xs text-gray-600 mt-1">days to collect</p>
         </div>
       )}

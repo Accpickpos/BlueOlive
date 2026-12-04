@@ -84,6 +84,7 @@ from .serializers import (
     TransactionQuerySerializer,
 )
 from .services import (
+    sale_stock_fields,
     CashAChequeService,
     CashControlService,
     CashReturnService,
@@ -165,10 +166,38 @@ class CashSaleViewSet(
         return CashSaleDetailSerializer
 
     def create(self, request, *args, **kwargs):
-        """Create a cash sale and return the detail serializer for response."""
+        """
+        Create a cash sale and post it in one step.
+
+        A cash sale arrives already tendered, so it's complete at create
+        time. Previously this only saved the sale and left posting to the
+        separate post_sale action, which no client ever called — so stock
+        on hand never moved, and the sale was missing from cash control
+        and day-end reports (they only count is_posted=True). Posting in
+        the same transaction means an InsufficientStock failure rolls the
+        whole sale back instead of leaving an orphaned unposted sale.
+        """
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        instance = serializer.save()
+
+        # CashControl.cashier is non-nullable, so posting needs a cashier.
+        # The POS screen doesn't send one — default to the logged-in user,
+        # same as QuotationViewSet.convert_to_cash_sale.
+        save_kwargs = {}
+        if not serializer.validated_data.get("cashier") and request.user.is_authenticated:
+            save_kwargs["cashier"] = request.user
+
+        try:
+            with transaction.atomic():
+                instance = serializer.save(**save_kwargs)
+                CashSaleService.post_cash_sale(instance)
+        except (
+            InsufficientStock,
+            InvalidDocumentState,
+            POSValidationException,
+            POSStateException,
+        ) as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
         # Use detail serializer for response to properly serialize nested data
         response_serializer = CashSaleDetailSerializer(instance)
@@ -1846,13 +1875,20 @@ class CreditNoteViewSet(
                             # comments instead so this doesn't raise.
                             StockTransaction.objects.create(
                                 stock_item=stock_item,
-                                transaction_type="RETURN",
+                                # Customer return: SALE_RETURN (RETURN is a
+                                # return to a supplier), with value and cost
+                                # so it nets off the sales enquiries.
+                                transaction_type="SALE_RETURN",
                                 transaction_date=credit_note.credit_date,
                                 comments=credit_note.credit_number[:30],
                                 quantity_in=line.quantity,
                                 quantity_balance=stock_item.quantity_on_hand,
                                 unit_price=line.unit_price,
+                                **sale_stock_fields(line, stock_item),
                                 station_number=credit_note.station_number,
+                                created_by=getattr(
+                                    credit_note.cashier, "username", None
+                                ),
                             )
                         except StockItem.DoesNotExist:
                             logger.warning(
@@ -2010,13 +2046,20 @@ class CashReturnViewSet(
                             # comments instead so this doesn't raise.
                             StockTransaction.objects.create(
                                 stock_item=stock_item,
-                                transaction_type="RETURN",
+                                # Customer return: SALE_RETURN (RETURN is a
+                                # return to a supplier), with value and cost
+                                # so it nets off the sales enquiries.
+                                transaction_type="SALE_RETURN",
                                 transaction_date=cash_return.return_date,
                                 comments=cash_return.return_number[:30],
                                 quantity_in=line.quantity,
                                 quantity_balance=stock_item.quantity_on_hand,
                                 unit_price=line.unit_price,
+                                **sale_stock_fields(line, stock_item),
                                 station_number=cash_return.station_number,
+                                created_by=getattr(
+                                    cash_return.cashier, "username", None
+                                ),
                             )
                         except StockItem.DoesNotExist:
                             logger.warning(

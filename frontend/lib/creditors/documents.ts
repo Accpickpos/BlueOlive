@@ -25,6 +25,11 @@ import {
   RFCCreateData,
   RFCStatus,
   RFCLineItem,
+  RFCLineRow,
+  RFCCreditReceivedData,
+  RFCReplacementReceivedData,
+  RFCStatusReport,
+  RFCValueReport,
 } from '../types/creditors';
 
 // ============================================================================
@@ -271,6 +276,42 @@ export const creditorsDocumentsApi = {
     byStatus: async (status: RFCStatus) => {
       const { data } = await api.get<RFC[]>(
         ENDPOINTS.CREDITORS.RFC_BY_STATUS, { params: { status } }
+      );
+      return data;
+    },
+
+    // ── RFC Controls ──────────────────────────────────────────────────────
+    outstandingLines: async (creditorId: number) => {
+      const { data } = await api.get<RFCLineRow[]>(
+        `${ENDPOINTS.CREDITORS.RFC}outstanding_lines/`, { params: { creditor: creditorId } }
+      );
+      return data;
+    },
+
+    creditReceived: async (body: RFCCreditReceivedData) => {
+      const { data } = await api.post<CreditorCreditNote>(
+        `${ENDPOINTS.CREDITORS.RFC}credit_received/`, body
+      );
+      return data;
+    },
+
+    replacementReceived: async (body: RFCReplacementReceivedData) => {
+      const { data } = await api.post<RFCLineRow[]>(
+        `${ENDPOINTS.CREDITORS.RFC}replacement_received/`, body
+      );
+      return data;
+    },
+
+    statusReport: async (params: { stock_code?: string; creditor?: number }) => {
+      const { data } = await api.get<RFCStatusReport>(
+        `${ENDPOINTS.CREDITORS.RFC}status_report/`, { params }
+      );
+      return data;
+    },
+
+    valueReport: async (params: { period: string; department?: number }) => {
+      const { data } = await api.get<RFCValueReport>(
+        `${ENDPOINTS.CREDITORS.RFC}value_report/`, { params }
       );
       return data;
     },

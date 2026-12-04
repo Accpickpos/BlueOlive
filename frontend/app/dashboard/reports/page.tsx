@@ -67,7 +67,8 @@ export default function ReportsPage() {
           (debtorsSummary.status === 'fulfilled' ? debtorsSummary.value : null) as JsonObject | null,
         creditors:
           creditorsSummary.status === 'fulfilled' ? creditorsSummary.value : null,
-        stock: stockSummary.status === 'fulfilled' ? stockSummary.value : null,
+        stock:
+          (stockSummary.status === 'fulfilled' ? stockSummary.value : null) as unknown as JsonObject | null,
         cashControl:
           cashControlData.status === 'fulfilled' ? cashControlData.value : null,
         jobCards:

@@ -1,12 +1,17 @@
 'use client';
 
 import { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { useDebouncedValue } from '@/lib/hooks/useDebouncedValue';
 import { stockControlApi } from '@/lib/stockControlApi';
+import type { StockTransaction } from '@/lib/types/stockControl';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Loader, ArrowLeft, ArrowDown, ArrowUp } from 'lucide-react';
 import Link from 'next/link';
+import { ReportActions } from '@/components/reports/ReportActions';
+import { fmtMoney, fmtNum, type ReportDocument } from '@/lib/reportExport';
+import { ItemSearchInput } from '@/components/stock-control/ItemSearchInput';
 import { Pagination } from '@/components/ui/pagination';
 
 export default function ReceivedReturnedReportPage() {
@@ -14,24 +19,66 @@ export default function ReceivedReturnedReportPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [stockItem, setStockItem] = useState('');
+  const itemSearch = useDebouncedValue(stockItem.trim(), 300);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['received-returned-report', dateFrom, dateTo, stockItem, page],
+    queryKey: ['received-returned-report', dateFrom, dateTo, itemSearch, page],
     queryFn: () => stockControlApi.enquiries.receivedReturnedReport({
       date_from: dateFrom || undefined,
       date_to: dateTo || undefined,
-      stock_item: stockItem || undefined,
+      item_search: itemSearch || undefined,
       page,
       page_size: 25,
     }),
-    staleTime: 30 * 1000,
+    placeholderData: keepPreviousData,
+    staleTime: 0,
+    refetchInterval: 30 * 1000,
+    refetchOnWindowFocus: true,
   });
 
   const totalPages = data ? Math.ceil(data.count / 25) : 1;
 
+
+  const getReport = async (): Promise<ReportDocument> => {
+    const all: StockTransaction[] = [];
+    for (let p = 1; ; p += 1) {
+      const res = await stockControlApi.enquiries.receivedReturnedReport({
+        date_from: dateFrom || undefined,
+        date_to: dateTo || undefined,
+        item_search: itemSearch || undefined,
+        page: p,
+        page_size: 100,
+      });
+      all.push(...(res.results || []));
+      if (!res.next) break;
+    }
+    const received = all.filter((t) => t.transaction_type === 'INCOMING');
+    return {
+      title: 'Received / Returned Report',
+      fileName: 'received-returned',
+      filters: [
+        ['From', dateFrom || 'Any'],
+        ['To', dateTo || 'Any'],
+        ...(itemSearch ? [['Stock item', itemSearch] as [string, string]] : []),
+      ],
+      summary: [['Received lines', String(received.length)], ['Returned lines', String(all.length - received.length)]],
+      columns: [
+        { label: 'Date' }, { label: 'Type' }, { label: 'Stock Code' }, { label: 'Description' },
+        { label: 'Quantity', align: 'right' }, { label: 'Unit Cost', align: 'right' }, { label: 'Comments' },
+      ],
+      rows: all.map((tx) => {
+        const isReceived = tx.transaction_type === 'INCOMING';
+        return [
+          tx.transaction_date ?? '', isReceived ? 'Received' : 'Returned', tx.stock_item, tx.stock_item_detail?.description ?? '',
+          (isReceived ? '+' : '-') + fmtNum(isReceived ? tx.quantity_in : tx.quantity_out), fmtMoney(tx.unit_cost), tx.comments ?? '',
+        ];
+      }),
+    };
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         <Link href="/dashboard/admin/stock-control/reports">
           <Button variant="outline" size="sm">
             <ArrowLeft className="w-4 h-4 mr-2" />
@@ -42,18 +89,16 @@ export default function ReceivedReturnedReportPage() {
           <h1 className="text-3xl font-bold">Stock Received / Returned Report</h1>
           <p className="text-gray-600 mt-1">Incoming stock and supplier returns together</p>
         </div>
+        <ReportActions className="ml-auto" getReport={getReport} disabled={!data?.count} />
       </div>
 
       <Card className="p-6">
         <div className="flex flex-wrap items-end gap-4">
           <div>
-            <label className="text-sm font-medium text-gray-700 mb-1 block">Stock Code</label>
-            <input
-              type="text"
+            <label className="text-sm font-medium text-gray-700 mb-1 block">Stock Item</label>
+            <ItemSearchInput
               value={stockItem}
-              onChange={(e) => { setStockItem(e.target.value); setPage(1); }}
-              placeholder="Filter by stock code..."
-              className="px-3 py-2 border rounded-lg"
+              onChange={(v) => { setStockItem(v); setPage(1); }}
             />
           </div>
           <div>

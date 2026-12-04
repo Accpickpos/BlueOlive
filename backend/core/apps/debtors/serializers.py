@@ -106,6 +106,8 @@ class DebtorListSerializer(serializers.ModelSerializer):
             "dfax",
             "email",
             "darea",
+            "salesman_user_id",
+            "salesman_name",
             "acctype",
             "dintflag",
             "dclimit",
@@ -283,6 +285,8 @@ class DebtorDetailSerializer(serializers.ModelSerializer):
             "discount_printable",
             "dclimit",
             "darea",
+            "salesman_user_id",
+            "salesman_name",
             "dintflag",
             "blockflag",
             "dposbal",
@@ -404,6 +408,7 @@ class DebtorCreateUpdateSerializer(serializers.Serializer):
         required=False, allow_null=True, max_digits=12, decimal_places=2
     )
     area_code = serializers.IntegerField(required=False, allow_null=True)
+    salesman_user_id = serializers.IntegerField(required=False, allow_null=True)
     tax_number = serializers.CharField(required=False, allow_blank=True)
     vat_ref = serializers.CharField(required=False, allow_blank=True)
     # Boolean fields - frontend sends true/false
@@ -536,6 +541,8 @@ class DebtorCreateUpdateSerializer(serializers.Serializer):
             f"[DebtorSerializer] After dno generation, attrs: dno={attrs.get('dno')}, dname={attrs.get('dname')}"
         )
 
+        self._apply_salesman(attrs)
+
         # Handle dname - ensure it's not empty
         if not attrs.get("dname") and attrs.get("dsname"):
             attrs["dname"] = attrs["dsname"]
@@ -561,6 +568,39 @@ class DebtorCreateUpdateSerializer(serializers.Serializer):
         )
 
         return attrs
+
+    def _apply_salesman(self, attrs):
+        """
+        Resolve salesman_user_id to a user of the same tenant and snapshot
+        their name. A new account with no salesman chosen defaults to the
+        user creating it; on update an omitted field is left unchanged and
+        an explicit null clears it.
+        """
+        from django.contrib.auth import get_user_model
+
+        request = self.context.get("request")
+        current_user = getattr(request, "user", None)
+        is_create = self.instance is None
+
+        if "salesman_user_id" not in attrs:
+            if not (is_create and current_user and current_user.is_authenticated):
+                return
+            attrs["salesman_user_id"] = current_user.id
+
+        user_id = attrs["salesman_user_id"]
+        if user_id is None:
+            attrs["salesman_name"] = ""
+            return
+
+        users = get_user_model().objects.filter(id=user_id, is_active=True)
+        if current_user and current_user.is_authenticated and not current_user.is_superuser:
+            users = users.filter(tenant_id=current_user.tenant_id)
+        user = users.first()
+        if user is None:
+            raise serializers.ValidationError(
+                {"salesman_user_id": "Selected salesman is not an active user."}
+            )
+        attrs["salesman_name"] = (user.get_full_name() or user.username)[:150]
 
     def create(self, validated_data):
         print(f"[DebtorSerializer] create() called with: {validated_data}")

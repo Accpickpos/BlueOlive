@@ -2,17 +2,25 @@
 
 import { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { periodEndApi, isAsyncTaskResult, DayEndReport } from '@/lib/settings/periodEnd';
+import { periodEndApi, isAsyncTaskResult, DayEndReport, downloadTextFile } from '@/lib/settings/periodEnd';
 import { getApiErrorMessage } from '@/lib/api';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { ArrowLeft, Loader2, AlertTriangle, ChevronDown, ChevronUp } from 'lucide-react';
+import { ArrowLeft, Loader2, AlertTriangle, ChevronDown, ChevronUp, Download, FileText } from 'lucide-react';
 import Link from 'next/link';
 
 export default function PeriodEndPage() {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [expandedReportId, setExpandedReportId] = useState<number | null>(null);
+  const [previewDate, setPreviewDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [previewText, setPreviewText] = useState<string | null>(null);
+
+  const previewMutation = useMutation({
+    mutationFn: (date: string) => periodEndApi.previewDayEndReportText(date),
+    onSuccess: (text) => setPreviewText(text),
+    onError: (err) => setMessage({ type: 'error', text: getApiErrorMessage(err, 'Could not build Day End report') }),
+  });
 
   const { data: status, refetch: refetchStatus, isLoading: statusLoading } = useQuery({
     queryKey: ['settings-period-end-status'],
@@ -141,14 +149,14 @@ export default function PeriodEndPage() {
       <Card className="p-6 border-l-4 border-l-amber-500">
         <h2 className="text-lg font-bold mb-2">Run Period End</h2>
         <p className="text-sm text-gray-600 mb-4 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5 text-amber-600" />
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
           These operations post ageing, statistics, and financial period changes. Confirm before running.
         </p>
         <div className="flex flex-wrap gap-3">
           <Button
             variant="outline"
             onClick={() => {
-              if (window.confirm('Run Day End for yesterday? This applies due Future Pricing and generates sales/cashbook/stock summaries.')) {
+              if (window.confirm('Run Day End for yesterday? This applies due Future Pricing, generates sales/cashbook/stock summaries and saves the Detailed End of Day Report.')) {
                 dayEndMutation.mutate();
               }
             }}
@@ -185,6 +193,37 @@ export default function PeriodEndPage() {
       </Card>
 
       <Card className="p-6">
+        <h2 className="text-lg font-bold mb-2">Detailed End of Day Report</h2>
+        <p className="text-sm text-gray-600 mb-4">
+          View or download the day&apos;s invoices, cash sales, receipts, returns and payouts as a text report, without running Day End.
+        </p>
+        <div className="flex flex-wrap items-center gap-3">
+          <input
+            type="date"
+            value={previewDate}
+            onChange={(e) => {
+              setPreviewDate(e.target.value);
+              setPreviewText(null);
+            }}
+            className="border rounded px-3 py-2 text-sm"
+          />
+          <Button variant="outline" onClick={() => previewMutation.mutate(previewDate)} disabled={!previewDate || previewMutation.isPending}>
+            {previewMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : <FileText className="w-4 h-4 mr-2" />}
+            View Report
+          </Button>
+          <Button
+            variant="outline"
+            disabled={!previewText}
+            onClick={() => previewText && downloadTextFile(previewText, `day-end-${previewDate}.txt`)}
+          >
+            <Download className="w-4 h-4 mr-2" />
+            Download .txt
+          </Button>
+        </div>
+        {previewText && <ReportText text={previewText} />}
+      </Card>
+
+      <Card className="p-6">
         <h2 className="text-lg font-bold mb-4">Day End Report History</h2>
         {!reports || reports.length === 0 ? (
           <p className="text-sm text-gray-500">No Day End reports recorded yet.</p>
@@ -216,6 +255,14 @@ export default function PeriodEndPage() {
   );
 }
 
+function ReportText({ text }: { text: string }) {
+  return (
+    <pre className="mt-4 bg-white border rounded p-3 overflow-x-auto text-[11px] leading-tight font-mono whitespace-pre max-h-[600px] overflow-y-auto">
+      {text}
+    </pre>
+  );
+}
+
 function ReportRow({
   report,
   expanded,
@@ -225,6 +272,17 @@ function ReportRow({
   expanded: boolean;
   onToggle: () => void;
 }) {
+  const { report_text: savedText, ...details } = (report.details ?? {}) as Record<string, unknown> & {
+    report_text?: string;
+  };
+  // Older runs saved no text; the download endpoint rebuilds it from current data.
+  const { data: fetchedText, isFetching } = useQuery({
+    queryKey: ['settings-day-end-report-text', report.id],
+    queryFn: () => periodEndApi.getDayEndReportText(report.id),
+    enabled: expanded && !savedText,
+  });
+  const reportText = savedText || fetchedText;
+
   return (
     <>
       <tr className="border-b hover:bg-gray-50 cursor-pointer" onClick={onToggle}>
@@ -241,10 +299,27 @@ function ReportRow({
       {expanded && (
         <tr className="bg-gray-50">
           <td colSpan={5} className="p-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+            <div className="flex items-center justify-between mb-2">
+              <div className="font-semibold text-xs">Detailed End of Day Report</div>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={!reportText}
+                onClick={() => reportText && downloadTextFile(reportText, `day-end-${report.process_date}.txt`)}
+              >
+                <Download className="w-4 h-4 mr-2" />
+                Download .txt
+              </Button>
+            </div>
+            {reportText ? (
+              <ReportText text={reportText} />
+            ) : isFetching ? (
+              <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
+            ) : null}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs mt-4">
               <div>
                 <div className="font-semibold mb-1">Details</div>
-                <pre className="bg-white border rounded p-2 overflow-x-auto">{JSON.stringify(report.details, null, 2)}</pre>
+                <pre className="bg-white border rounded p-2 overflow-x-auto">{JSON.stringify(details, null, 2)}</pre>
               </div>
               {report.errors?.length > 0 && (
                 <div>

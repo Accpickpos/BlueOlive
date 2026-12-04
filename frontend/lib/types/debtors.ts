@@ -27,7 +27,9 @@ export interface DebtorAccount {
   delivery_address4?: string; // Delivery address line 4
   tax_number?: string; // Tax/VAT number
   vat_reference?: string; // VAT registration number
-  area_code?: number; // Sales area ID
+  area_code?: number; // Sales area ID (legacy numeric salesman)
+  salesman_user_id?: number | null; // Salesman (user id)
+  salesman_name?: string; // Salesman name snapshot (read-only)
   account_type?: '' | 'O' | 'C' | 'N' | 'B'; // Account type
   price_level?: number; // Price list (1-3)
   payment_terms?: number; // Payment terms (days)

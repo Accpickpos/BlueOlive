@@ -152,6 +152,37 @@ def _accumulate_expense(line, invoice):
     balance.save()
 
 
+def _reverse_expense(line, credit_note):
+    """
+    Manual "Returns - Expense Categories": the mirror of _accumulate_expense
+    for an expense credit note line — posts a negative ExpenseCategoryTransaction
+    (source 'CN') and takes the amount / input VAT back off the category's
+    monthly balance.
+    """
+    amount = line.line_subtotal
+    ExpenseCategoryTransaction.objects.create(
+        expense_category=line.expense_category,
+        creditor=credit_note.creditor,
+        transaction_date=credit_note.transaction_date,
+        transaction_number=credit_note.transaction_number,
+        amount_exclusive=-amount,
+        tax_indicator=1 if line.tax_code.rate else 0,
+        source_type=credit_note.transaction_type,
+    )
+
+    year = credit_note.transaction_date.year
+    month = credit_note.transaction_date.month
+    balance, _ = ExpenseCategoryMonthlyBalance.objects.get_or_create(
+        expense_category=line.expense_category,
+        year=year,
+        defaults={"expense_category_name": line.expense_category.name[:20]},
+    )
+    balance.set_month(month, balance.get_month(month) - amount)
+    balance.expense_mtd = balance.expense_mtd - amount
+    balance.input_vat_mtd = balance.input_vat_mtd - line.tax_amount
+    balance.save()
+
+
 # ============================================================================
 # CREDITOR SIGNALS
 # ============================================================================
@@ -360,14 +391,18 @@ def creditor_creditnote_lineitem_post_save(sender, instance, created, **kwargs):
     credit_note.save(update_fields=["subtotal", "total_vat", "total_amount"])
 
     if created:
-        _move_stock_return(
-            instance.stock_item,
-            instance.quantity_returned,
-            instance.unit_cost,
-            credit_note.creditor,
-            f"CN {credit_note.transaction_number}",
-            credit_note.transaction_date,
-        )
+        # RFC "Credit Granted" lines: stock already left when the RFC was sent.
+        if instance.stock_item_id and not instance.rfc_line_id:
+            _move_stock_return(
+                instance.stock_item,
+                instance.quantity_returned,
+                instance.unit_cost,
+                credit_note.creditor,
+                f"CN {credit_note.transaction_number}",
+                credit_note.transaction_date,
+            )
+        elif instance.expense_category_id:
+            _reverse_expense(instance, credit_note)
 
 
 @receiver(post_save, sender=CreditorCreditNote)
@@ -424,16 +459,25 @@ def creditor_payment_post_save(sender, instance, created, **kwargs):
 
         creditor.save(update_fields=["last_paid_amount", "last_paid_date"])
 
-        # Create open item payment record
+        # Create open item payment record. The supplier's balance is reduced
+        # by what was paid PLUS the settlement discount taken (= amount_due),
+        # matching the GL posting (Dr Creditors Control amount_due / Cr Bank
+        # amount_paid / Cr Discount Received). Pinned to the ageing period the
+        # operator chose so it reduces that bucket.
+        settled = instance.amount_paid + (
+            instance.settlement_discount_amount or Decimal("0")
+        )
         CreditorOpenItem.objects.create(
             creditor=creditor,
             transaction_type=instance.transaction_type,
             transaction_number=instance.transaction_number,
             transaction_date=instance.transaction_date,
-            original_amount=instance.amount_paid * Decimal("-1"),
-            balance_due=instance.amount_paid * Decimal("-1"),
+            original_amount=settled * Decimal("-1"),
+            balance_due=settled * Decimal("-1"),
             is_fully_allocated=False,
+            ageing_flag=instance.age_period or "0",
         )
+        creditor.recalculate_aged_balances()
 
         _post_payment_to_cash_book(instance)
 

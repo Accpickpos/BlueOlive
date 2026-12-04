@@ -121,5 +121,13 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* Hide the text caret on non-editable content (e.g. when browser caret browsing / F7 is on) */
+    caret-color: transparent;
+  }
+  input,
+  textarea,
+  select,
+  [contenteditable]:not([contenteditable="false"]) {
+    caret-color: auto;
   }
 }

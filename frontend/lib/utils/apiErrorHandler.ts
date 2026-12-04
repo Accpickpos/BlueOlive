@@ -71,6 +71,33 @@ export function parseApiError(error: unknown): ApiError {
 }
 
 /**
+ * The message text from a failed API call, always a string. Handles the
+ * backend's wrapped shape {error: {code, message, details}} as well as
+ * {error: "..."}, {message}, {detail}, and bodies received as text (e.g.
+ * from requests made with responseType: 'text').
+ */
+export function apiErrorText(error: unknown, fallback: string): string {
+  let data = (error as AxiosError | undefined)?.response?.data as unknown;
+  if (typeof data === 'string') {
+    try {
+      data = JSON.parse(data);
+    } catch {
+      return fallback;
+    }
+  }
+  const pick = (v: unknown): string | null => {
+    if (typeof v === 'string' && v.trim()) return v;
+    if (Array.isArray(v)) return pick(v[0]);
+    if (v && typeof v === 'object') {
+      const o = v as Record<string, unknown>;
+      return pick(o.message) || pick(o.detail) || pick(o.error);
+    }
+    return null;
+  };
+  return pick(data) || fallback;
+}
+
+/**
  * Get user-friendly error message
  */
 export function getErrorMessage(error: unknown): string {

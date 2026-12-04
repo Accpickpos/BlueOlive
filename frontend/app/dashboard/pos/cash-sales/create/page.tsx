@@ -4,10 +4,12 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/lib/useAuth';
 import { usePOSAPI, LineItem, TenderData, CashSaleCreateData } from '@/lib/posApi';
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { StockItemPicker, GPBadge } from '@/components/pos';
 export default function CreateCashSale() {
   const { user } = useAuth();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const posAPI = usePOSAPI(user?.tenant?.slug);
 
   const [formData, setFormData] = useState({
@@ -149,7 +151,13 @@ export default function CreateCashSale() {
       
       const result = await posAPI.createCashSale(saleData);
       console.log('Cash Sale created, result:', result);
-      
+
+      // The sale is posted on create, so stock on hand just changed —
+      // refresh any cached stock views immediately instead of waiting for
+      // their next poll.
+      queryClient.invalidateQueries({ queryKey: ['stock-on-hand'] });
+      queryClient.invalidateQueries({ queryKey: ['stock-items'] });
+
       // Get the sale ID - could be 'id' or 'pk' or the sale_number
       const saleId = result.id || result.pk || result.sale_number;
       console.log('Sale ID:', saleId);

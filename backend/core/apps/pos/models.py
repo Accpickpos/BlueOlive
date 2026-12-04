@@ -87,6 +87,13 @@ class Invoice(TimeStampedModel):
         max_length=50, blank=True, help_text="Job Card Number"
     )
 
+    laybye_number = models.CharField(
+        max_length=20,
+        blank=True,
+        default="",
+        help_text="Laybye this invoice was converted from (laybye sale)",
+    )
+
     sales_area = models.CharField(
         max_length=2, blank=True, null=True, help_text="Sales Area Code"
     )

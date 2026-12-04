@@ -105,6 +105,11 @@ class DayEndService:
             future_pricing_summary = DayEndService._apply_future_pricing(process_date)
             details["operations"].append(future_pricing_summary)
 
+            # 3c. Detailed End of Day Report (plain text, reprintable)
+            report = DayEndService._generate_report_text(process_date)
+            details["report_text"] = report.pop("report_text", "")
+            details["operations"].append(report)
+
             # 4. Update last day-end date in configuration
             DayEndService._update_day_end_date(process_date)
 
@@ -183,9 +188,10 @@ class DayEndService:
             # Note: CashSale has no shop_id field yet - POS transactions aren't
             # shop-scoped, so shop_id filtering isn't applicable here.
 
-            total_sales = queryset.aggregate(
-                count=Count("id"), total=Sum("total_amount")
-            )
+            with transaction.atomic():
+                total_sales = queryset.aggregate(
+                    count=Count("id"), total=Sum("total_amount")
+                )
 
             return {
                 "operation": "sales_summary",
@@ -208,19 +214,20 @@ class DayEndService:
         """Generate daily cash book summary"""
         try:
             from apps.cash_book.models import CashBookTransaction
+            from django.db.models import Q
 
-            queryset = CashBookTransaction.objects.filter(
-                transaction_date__date=process_date
-            )
-
-            if shop_id:
-                queryset = queryset.filter(shop_id=shop_id)
-
-            totals = queryset.aggregate(
-                count=Count("id"),
-                total_income=Sum("income_amount"),
-                total_expense=Sum("expense_amount"),
-            )
+            # transaction_date is a DateField, so filter on it directly
+            # (a __date lookup is only valid on DateTimeFields). The model has
+            # no shop field, so shop_id isn't applicable here.
+            with transaction.atomic():
+                totals = CashBookTransaction.objects.filter(
+                    transaction_date=process_date
+                ).aggregate(
+                    count=Count("id"),
+                    # audit_type 1/2 = receipts & sundry income, 3/4 = payments & expenses
+                    total_income=Sum("amount", filter=Q(audit_type__in=[1, 2])),
+                    total_expense=Sum("amount", filter=Q(audit_type__in=[3, 4])),
+                )
 
             return {
                 "operation": "cashbook_summary",
@@ -245,38 +252,53 @@ class DayEndService:
         try:
             from apps.stock_control.models import StockTransaction
 
-            queryset = StockTransaction.objects.filter(
-                transaction_date__date=process_date
-            )
-
-            if shop_id:
-                queryset = queryset.filter(shop_id=shop_id)
-
-            totals = queryset.aggregate(
-                count=Count("id"),
-                total_in=(
-                    Sum("quantity_in")
-                    if hasattr(StockTransaction, "quantity_in")
-                    else 0
-                ),
-                total_out=(
-                    Sum("quantity_out")
-                    if hasattr(StockTransaction, "quantity_out")
-                    else 0
-                ),
-            )
+            # DateField -> direct match; StockTransaction has no shop field.
+            with transaction.atomic():
+                totals = StockTransaction.objects.filter(
+                    transaction_date=process_date
+                ).aggregate(
+                    count=Count("id"),
+                    total_in=Sum("quantity_in"),
+                    total_out=Sum("quantity_out"),
+                )
 
             return {
                 "operation": "stock_summary",
                 "success": True,
                 "message": f"Stock: {totals['count'] or 0} movements",
-                "data": {"movement_count": totals["count"] or 0},
+                "data": {
+                    "movement_count": totals["count"] or 0,
+                    "quantity_in": float(totals["total_in"] or 0),
+                    "quantity_out": float(totals["total_out"] or 0),
+                },
             }
         except Exception as e:
             return {
                 "operation": "stock_summary",
                 "success": False,
                 "message": f"Stock summary failed: {str(e)}",
+            }
+
+    @staticmethod
+    def _generate_report_text(process_date: date) -> Dict:
+        """Build the detailed, fixed-width End of Day Report (plain text)."""
+        try:
+            from apps.settings.day_end_report import build_report_text
+
+            with transaction.atomic():
+                text = build_report_text(process_date)
+            return {
+                "operation": "day_end_report",
+                "success": True,
+                "message": "Detailed End of Day Report generated",
+                "report_text": text,
+            }
+        except Exception as e:
+            logger.exception("Day-end report generation failed")
+            return {
+                "operation": "day_end_report",
+                "success": False,
+                "message": f"Day-end report generation failed: {str(e)}",
             }
 
     @staticmethod

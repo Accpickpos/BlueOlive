@@ -189,10 +189,18 @@ class PackBundleIngredientSerializer(serializers.ModelSerializer):
 
 class PackBundleSerializer(serializers.ModelSerializer):
     ingredients = PackBundleIngredientSerializer(many=True, read_only=True)
+    stock_item_detail = StockItemMinimalSerializer(source="stock_item", read_only=True)
 
     class Meta:
         model = PackBundle
-        fields = ["stock_item", "total_cost", "ingredients", "created_at", "updated_at"]
+        fields = [
+            "stock_item",
+            "stock_item_detail",
+            "total_cost",
+            "ingredients",
+            "created_at",
+            "updated_at",
+        ]
         read_only_fields = ["created_at", "updated_at"]
 
 
@@ -208,6 +216,20 @@ class StockItemSerializer(serializers.ModelSerializer):
     department_detail = SalesDepartmentMinimalSerializer(
         source="department", read_only=True
     )
+    # Read-only names for the Individual Item enquiry (preferred / last supplier).
+    supplier_name = serializers.CharField(
+        source="supplier.name", read_only=True, default=None
+    )
+    last_supplier_name = serializers.CharField(
+        source="last_supplier.name", read_only=True, default=None
+    )
+    tax_rate = serializers.DecimalField(
+        source="tax_code.rate",
+        max_digits=5,
+        decimal_places=2,
+        read_only=True,
+        default=None,
+    )
 
     class Meta:
         model = StockItem
@@ -220,8 +242,11 @@ class StockItemSerializer(serializers.ModelSerializer):
             "department",
             "department_detail",
             "supplier",
+            "supplier_name",
             "supplier_code",
             "last_supplier",
+            "last_supplier_name",
+            "tax_rate",
             "tax_code",
             # Pricing
             "cost_price",
@@ -297,6 +322,7 @@ class StockItemListSerializer(serializers.ModelSerializer):
             "department",
             "department_detail",
             "supplier",
+            "supplier_code",
             "cost_price",
             "selling_price_1",
             "quantity_on_hand",
@@ -321,6 +347,17 @@ class StockTransactionSerializer(serializers.ModelSerializer):
     stock_item = serializers.SlugRelatedField(
         queryset=StockItem.objects.all(), slug_field="stock_code"
     )
+    # Read-only names so enquiry screens (Stock Item History, Purchase
+    # History) can show Customer/Supplier details without a lookup per row.
+    debtor_name = serializers.CharField(
+        source="debtor.dname", read_only=True, default=None
+    )
+    debtor_number = serializers.IntegerField(
+        source="debtor.dno", read_only=True, default=None
+    )
+    supplier_name = serializers.CharField(
+        source="supplier.name", read_only=True, default=None
+    )
 
     class Meta:
         model = StockTransaction
@@ -329,6 +366,9 @@ class StockTransactionSerializer(serializers.ModelSerializer):
             "transaction_type",
             "stock_item",
             "stock_item_detail",
+            "debtor_name",
+            "debtor_number",
+            "supplier_name",
             "transaction_date",
             "transaction_time",
             "transaction_number",

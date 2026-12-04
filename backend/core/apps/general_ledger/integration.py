@@ -426,9 +426,7 @@ class IntegrationTransferService:
 
     @staticmethod
     def _creditor_cn_lines(cn, settings_row):
-        IntegrationTransferService._require(
-            settings_row, "stock_control_accno", "creditors_control_accno"
-        )
+        IntegrationTransferService._require(settings_row, "creditors_control_accno")
         ref = f"CRN{cn.pk}"
         details = f"Credit Note - {cn.creditor.name}"[:30]
         common = dict(date=cn.transaction_date, reference=ref, details=details)
@@ -439,13 +437,44 @@ class IntegrationTransferService:
                 "amount": cn.total_amount,
                 **common,
             },
-            {
-                "accno": settings_row.stock_control_accno,
-                "type": "C",
-                "amount": cn.subtotal,
-                **common,
-            },
         ]
+
+        # Stock-return lines credit Stock Control; expense-return lines
+        # ("Returns - Expense Categories") credit their expense GL account,
+        # mirroring _creditor_invoice_lines in reverse.
+        stock_subtotal = Decimal("0")
+        for line_item in cn.line_items.select_related("expense_category").all():
+            if not line_item.expense_category_id:
+                stock_subtotal += line_item.line_subtotal
+                continue
+            expense_accno = (
+                line_item.expense_category.gl_accno
+                or settings_row.cashbook_default_expense_accno
+            )
+            if not expense_accno:
+                raise GLIntegrationException(
+                    f"Credit note {cn.pk} line {line_item.pk}: expense category "
+                    f"{line_item.expense_category.name!r} has no gl_accno and "
+                    "GLIntegrationSettings.cashbook_default_expense_accno is not set."
+                )
+            lines.append(
+                {
+                    "accno": expense_accno,
+                    "type": "C",
+                    "amount": line_item.line_subtotal,
+                    **common,
+                }
+            )
+        if stock_subtotal:
+            IntegrationTransferService._require(settings_row, "stock_control_accno")
+            lines.append(
+                {
+                    "accno": settings_row.stock_control_accno,
+                    "type": "C",
+                    "amount": stock_subtotal,
+                    **common,
+                }
+            )
         if cn.total_vat:
             IntegrationTransferService._require(settings_row, "vat_input_accno")
             lines.append(

@@ -399,7 +399,22 @@ class CreditorInvoiceWriteSerializer(serializers.ModelSerializer):
 
 class CreditorCreditNoteLineItemSerializer(serializers.ModelSerializer):
     stock_code = serializers.StringRelatedField(source="stock_item", read_only=True)
+    expense_category_name = serializers.StringRelatedField(
+        source="expense_category", read_only=True
+    )
     tax_code_display = serializers.StringRelatedField(source="tax_code", read_only=True)
+
+    def validate(self, attrs):
+        """A line is either a stock return or an expense return — never both/neither."""
+        stock = attrs.get("stock_item", getattr(self.instance, "stock_item", None))
+        expense = attrs.get(
+            "expense_category", getattr(self.instance, "expense_category", None)
+        )
+        if bool(stock) == bool(expense):
+            raise serializers.ValidationError(
+                "Each line needs either a stock_item or an expense_category (not both)."
+            )
+        return attrs
 
     class Meta:
         model = CreditorCreditNoteLineItem
@@ -408,6 +423,8 @@ class CreditorCreditNoteLineItemSerializer(serializers.ModelSerializer):
             "line_number",
             "stock_item",
             "stock_code",
+            "expense_category",
+            "expense_category_name",
             "quantity_returned",
             "unit_cost",
             "tax_code",
@@ -535,6 +552,7 @@ class CreditorPaymentSerializer(serializers.ModelSerializer):
             "payment_method",
             "payment_method_display",
             "is_unallocated",
+            "age_period",
             # System-calculated
             "settlement_discount_amount",
             "settlement_discount_percent",
@@ -805,6 +823,9 @@ class OpenItemAuditSerializer(serializers.ModelSerializer):
 
 class RFCLineItemSerializer(serializers.ModelSerializer):
     stock_code = serializers.StringRelatedField(source="stock_item", read_only=True)
+    quantity_outstanding = serializers.DecimalField(
+        max_digits=10, decimal_places=2, read_only=True
+    )
     tax_code_display = serializers.StringRelatedField(source="tax_code", read_only=True)
 
     class Meta:
@@ -816,6 +837,10 @@ class RFCLineItemSerializer(serializers.ModelSerializer):
             "stock_code",
             "quantity_returned",
             "quantity_credited",
+            "quantity_replaced",
+            "quantity_outstanding",
+            "replacement_reference",
+            "replacement_date",
             "quantity_stock",
             "line_value",
             "tax_code",
@@ -835,6 +860,9 @@ class RFCLineItemSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id",
             "unit_cost",
+            "quantity_replaced",
+            "replacement_reference",
+            "replacement_date",
             "line_value_exclusive",
             "tax_amount",
             "line_value_inclusive",
@@ -874,6 +902,8 @@ class RFCSerializer(serializers.ModelSerializer):
 
 class RFCWriteSerializer(serializers.ModelSerializer):
     line_items = RFCLineItemSerializer(many=True)
+    # Blank → RFC.save() assigns the next RFC number.
+    rfc_number = serializers.CharField(max_length=6, required=False, allow_blank=True)
 
     class Meta:
         model = RFC

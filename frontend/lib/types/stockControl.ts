@@ -73,6 +73,18 @@ export interface StockItemFilters {
   ordering?: string;
 }
 
+export interface LowStockSummary {
+  total_items: number;
+  out_of_stock_count: number;
+  low_stock_count: number;
+  reorder_value: number;
+}
+
+export interface PaginatedLowStockItems extends PaginatedStockItems {
+  /** Figures for the whole (unfiltered) reorder list. */
+  summary?: LowStockSummary;
+}
+
 export interface PaginatedStockItems {
   count: number;
   next?: string;
@@ -183,7 +195,11 @@ export interface PackBundleIngredient {
   pack_bundle: string;
   ingredient_stock: string;
   ingredient_stock_detail?: StockItem;
-  quantity_required: number;
+  /** Quantity of the ingredient per pack (serializer field `quantity`). */
+  quantity: number;
+  cost_at_creation?: number;
+  /** quantity x cost, computed by the serializer. */
+  ingredient_value?: number;
   created_at?: string;
   updated_at?: string;
 }
@@ -246,7 +262,10 @@ export interface StockTransaction {
   department?: number | null;
   tax_code?: number | null;
   debtor?: number | null;
+  debtor_name?: string | null;
+  debtor_number?: number | null;
   supplier?: number | null;
+  supplier_name?: string | null;
   station_number?: string | null;
   comments?: string;
   created_by?: string;
@@ -254,8 +273,237 @@ export interface StockTransaction {
   updated_at?: string;
 }
 
+// ── Enquiry aggregation shapes ─────────────────────────────────────────────
+
+/** Every SALE aggregate carries quantity, value, cost and gross profit. */
+export interface SalesAggregate {
+  total_quantity: number;
+  total_value: number;
+  total_cost: number;
+  gross_profit: number;
+  gross_profit_pct: number;
+}
+
+export interface ContributionUnitsRow extends SalesAggregate {
+  id: number | null;
+  name: string;
+  pct_of_quantity: number;
+  pct_of_value: number;
+  pct_of_profit: number;
+}
+
+export interface ContributionUnitsResponse {
+  mode: 'department_units' | 'supplier_units';
+  rows: ContributionUnitsRow[];
+  totals: SalesAggregate;
+}
+
+export interface DepartmentHoldingRow {
+  id: number | null;
+  name: string;
+  value_sold: number;
+  pct_of_sold: number;
+  value_on_hand: number;
+  pct_of_on_hand: number;
+}
+
+export interface DepartmentHoldingResponse {
+  mode: 'department_holding';
+  valuation: 'C' | 'S';
+  include_negative: boolean;
+  rows: DepartmentHoldingRow[];
+  totals: { value_sold: number; value_on_hand: number };
+}
+
+export interface MonthlySalesRow extends SalesAggregate {
+  month: number;
+  pct_of_total_sales: number;
+}
+
+export interface MonthlySalesSeries {
+  months: MonthlySalesRow[];
+  ytd: SalesAggregate & { pct_of_total_sales: number };
+}
+
+/** Sales + purchase statistics: one month (or the year total) for a department. */
+export interface SalesPurchaseStatRow {
+  sales_quantity: number | string;
+  sales_value: number | string;
+  pct_of_total_sales: number;
+  purchase_quantity: number | string;
+  purchase_value: number | string;
+  /** Stock on hand on the 1st of the month (January's for the year total). */
+  opening_quantity: number | string;
+  /** Stock value at cost on the 1st of the month (January's for the year total). */
+  opening_stock: number | string;
+  sales_pct_opening_stock: number;
+}
+
+export interface SalesPurchaseStatSeries {
+  months: (SalesPurchaseStatRow & { month: number })[];
+  totals: SalesPurchaseStatRow;
+}
+
+export interface SalesPurchaseStatDepartment extends SalesPurchaseStatSeries {
+  department_id: number | null;
+  number: number | null;
+  name: string;
+}
+
+export interface SalesPurchaseStatisticsResponse {
+  year: number;
+  departments: SalesPurchaseStatDepartment[];
+  all_departments: SalesPurchaseStatSeries;
+}
+
+/** Salesman = the logged-in user who processed the sale. */
+export interface SalesmanSummary extends SalesAggregate {
+  salesman: string | null;
+  name: string;
+  pct_of_total_sales: number;
+  /** Net sales value Jan..Dec (12 entries). */
+  monthly_values?: (number | string)[];
+}
+
+/** One salesman column in the Salesman Performance item breakdown. */
+export interface SalesmanItemsColumn {
+  /** Key into `by_salesman`: the username, or "" for Unassigned. */
+  key: string;
+  salesman: string | null;
+  name: string;
+  total_quantity: number | string;
+  total_value: number | string;
+  pct_of_total_sales: number;
+}
+
+export interface SalesmanItemsRow extends SalesAggregate {
+  stock_item_id: string;
+  description: string;
+  pct_of_total_sales: number;
+  by_salesman: Record<string, { quantity: number | string; value: number | string }>;
+}
+
+export interface SalesmanItemsResponse {
+  year: number;
+  month: number | null;
+  salesman: string | null;
+  salesman_name: string | null;
+  salesmen: SalesmanItemsColumn[];
+  rows: SalesmanItemsRow[];
+  totals: SalesAggregate;
+}
+
+export interface AreaAnalysisRow extends SalesAggregate {
+  area: number | null;
+  area_name: string;
+  salesman: string | null;
+  salesman_name: string;
+  pct_of_total_sales: number;
+}
+
+export interface AreaAnalysisResponse {
+  year: number;
+  rows: AreaAnalysisRow[];
+  areas: { area: number; name: string }[];
+}
+
+export interface SalesmanAnalysisResponse extends Partial<MonthlySalesSeries> {
+  year: number;
+  salesman: string | null;
+  salesman_name?: string;
+  salesmen: SalesmanSummary[];
+}
+
+export interface SalesTrendsMonth extends MonthlySalesRow {
+  previous_quantity: number;
+  previous_value: number;
+  /** null when the previous year had no sales that month. */
+  value_change_pct: number | null;
+}
+
+export interface SalesTrendsResponse {
+  year: number;
+  stock_item: string | null;
+  description: string | null;
+  quantity_on_hand: number | null;
+  months: SalesTrendsMonth[];
+  ytd: SalesAggregate & { pct_of_total_sales: number };
+  previous_ytd: SalesAggregate & { pct_of_total_sales: number };
+}
+
+export interface SalesmanOption {
+  username: string;
+  name: string;
+  is_me: boolean;
+}
+
+export interface PurchaseHistoryRow extends StockTransaction {
+  tax_rate: number;
+  value_excl: number;
+  tax_value: number;
+  value_incl: number;
+}
+
+export interface PurchaseHistoryTotals {
+  transaction_count: number;
+  quantity: number;
+  value_excl: number;
+  tax_value: number;
+  value_incl: number;
+}
+
+export interface PurchaseHistoryResponse {
+  count?: number;
+  next?: string | null;
+  previous?: string | null;
+  results?: PurchaseHistoryRow[];
+  totals: PurchaseHistoryTotals;
+}
+
+export interface BulkSalesRow extends SalesAggregate {
+  group_id: number | null;
+  group_name: string;
+  stock_item_id: string;
+  stock_item__description: string;
+}
+
+export interface StockMovementRow {
+  id: number;
+  transaction_date: string;
+  transaction_time: string | null;
+  transaction_type: StockTransaction['transaction_type'];
+  details: string;
+  transaction_number: number | null;
+  quantity_in: number;
+  quantity_out: number;
+  balance: number;
+  unit_cost: number;
+  unit_price: number;
+}
+
+export interface StockMovementsResponse {
+  stock_code: string;
+  description: string;
+  date_from: string;
+  date_to: string;
+  balance_bfwd: number;
+  total_in: number;
+  total_out: number;
+  balance_cfwd: number;
+  truncated: boolean;
+  rows: StockMovementRow[];
+}
+
+export interface BulkSalesResponse {
+  group_by: 'supplier' | 'department';
+  rows: BulkSalesRow[];
+  totals: SalesAggregate;
+}
+
 export interface StockTransactionFilters {
   stock_item?: string;
+  /** Partial stock code / description / barcode match. */
+  item_search?: string;
   transaction_type?: string;
   department?: number;
   debtor?: number;

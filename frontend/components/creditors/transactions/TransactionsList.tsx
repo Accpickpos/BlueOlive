@@ -4,31 +4,44 @@ import { useState, useEffect } from 'react';
 import { ChevronLeft, Download, Eye } from 'lucide-react';
 import creditorsApi from '@/lib/creditorsApi';
 
+import type { SupplierLedgerEntry } from '@/lib/types/creditors';
+
 interface Transaction {
   id: number;
   supplier: string;
   transaction_type: string;
   transaction_number: string;
-  invoice_number: string;
+  reference: string;
   transaction_date: string;
-  amount_inclusive: number;
+  subtotal: number;
   vat_amount: number;
-  balance_due: number;
-  is_allocated: boolean;
+  total_amount: number;
 }
+
+const toTransaction = (e: SupplierLedgerEntry): Transaction => ({
+  id: e.id,
+  supplier: e.creditor_name ?? String(e.creditor),
+  transaction_type: e.transaction_type,
+  transaction_number: e.transaction_number,
+  reference: e.reference ?? '',
+  transaction_date: e.transaction_date,
+  // DRF serialises DecimalFields as strings
+  subtotal: Number(e.subtotal) || 0,
+  vat_amount: Number(e.vat_amount) || 0,
+  total_amount: Number(e.total_amount) || 0,
+});
 
 interface TransactionsListProps {
   onBack: () => void;
 }
 
 const transactionTypeLabels: { [key: string]: string } = {
-  INVOICE_STOCK: 'Stock Receiving',
-  RETURN_STOCK: 'Stock Return',
-  INVOICE_EXPENSE: 'Expense Invoice',
-  RETURN_EXPENSE: 'Expense Return',
-  PAYMENT: 'Payment',
-  JOURNAL: 'Journal Entry',
-  RFC: 'Return for Credit',
+  GR: 'Goods Received',
+  IN: 'Invoice',
+  CN: 'Credit Note',
+  PY: 'Payment',
+  DJ: 'Debit Journal',
+  CJ: 'Credit Journal',
 };
 
 export default function TransactionsList({ onBack }: TransactionsListProps) {
@@ -53,8 +66,21 @@ export default function TransactionsList({ onBack }: TransactionsListProps) {
   const fetchTransactions = async () => {
     try {
       setLoading(true);
-      const response = await creditorsApi.transactions.list();
-      setTransactions(Array.isArray(response) ? response : []);
+      // Endpoint is paginated (max 100/page) — walk every page.
+      const all: SupplierLedgerEntry[] = [];
+      let page = 1;
+      while (true) {
+        const response: unknown = await creditorsApi.transactions.list({ page, page_size: 100 });
+        if (Array.isArray(response)) {
+          all.push(...response);
+          break;
+        }
+        const { results = [], next } = (response ?? {}) as { results?: SupplierLedgerEntry[]; next?: string | null };
+        all.push(...results);
+        if (!next) break;
+        page += 1;
+      }
+      setTransactions(all.map(toTransaction));
     } catch (err) {
       console.error('Error fetching transactions:', err);
       setTransactions([]);
@@ -83,7 +109,7 @@ export default function TransactionsList({ onBack }: TransactionsListProps) {
       filtered = filtered.filter((t) =>
         t.supplier.toLowerCase().includes(term) ||
         t.transaction_number.toLowerCase().includes(term) ||
-        t.invoice_number.toLowerCase().includes(term)
+        t.reference.toLowerCase().includes(term)
       );
     }
 
@@ -178,7 +204,7 @@ export default function TransactionsList({ onBack }: TransactionsListProps) {
             name="searchTerm"
             value={filters.searchTerm}
             onChange={handleFilterChange}
-            placeholder="Supplier, Ref, Invoice #"
+            placeholder="Supplier, Trans #, Reference"
             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </div>
@@ -201,12 +227,11 @@ export default function TransactionsList({ onBack }: TransactionsListProps) {
                 <th className="px-4 py-3 text-left font-semibold text-gray-900">Date</th>
                 <th className="px-4 py-3 text-left font-semibold text-gray-900">Type</th>
                 <th className="px-4 py-3 text-left font-semibold text-gray-900">Supplier</th>
-                <th className="px-4 py-3 text-left font-semibold text-gray-900">Ref #</th>
-                <th className="px-4 py-3 text-left font-semibold text-gray-900">Invoice #</th>
-                <th className="px-4 py-3 text-right font-semibold text-gray-900">Amount</th>
+                <th className="px-4 py-3 text-left font-semibold text-gray-900">Trans #</th>
+                <th className="px-4 py-3 text-left font-semibold text-gray-900">Reference</th>
+                <th className="px-4 py-3 text-right font-semibold text-gray-900">Subtotal</th>
                 <th className="px-4 py-3 text-right font-semibold text-gray-900">VAT</th>
-                <th className="px-4 py-3 text-right font-semibold text-gray-900">Balance Due</th>
-                <th className="px-4 py-3 text-center font-semibold text-gray-900">Status</th>
+                <th className="px-4 py-3 text-right font-semibold text-gray-900">Total</th>
                 <th className="px-4 py-3 text-center font-semibold text-gray-900">Action</th>
               </tr>
             </thead>
@@ -221,22 +246,11 @@ export default function TransactionsList({ onBack }: TransactionsListProps) {
                   </td>
                   <td className="px-4 py-3 text-gray-700">{txn.supplier}</td>
                   <td className="px-4 py-3 font-mono text-gray-700">{txn.transaction_number}</td>
-                  <td className="px-4 py-3 font-mono text-gray-700">{txn.invoice_number || '-'}</td>
-                  <td className="px-4 py-3 text-right text-gray-900 font-semibold">
-                    {formatCurrency(txn.amount_inclusive)}
-                  </td>
+                  <td className="px-4 py-3 font-mono text-gray-700">{txn.reference || '-'}</td>
+                  <td className="px-4 py-3 text-right text-gray-700">{formatCurrency(txn.subtotal)}</td>
                   <td className="px-4 py-3 text-right text-gray-700">{formatCurrency(txn.vat_amount)}</td>
-                  <td className="px-4 py-3 text-right text-gray-700">{formatCurrency(txn.balance_due)}</td>
-                  <td className="px-4 py-3 text-center">
-                    <span
-                      className={`px-2 py-1 rounded text-xs font-medium ${
-                        txn.is_allocated
-                          ? 'bg-green-100 text-green-800'
-                          : 'bg-yellow-100 text-yellow-800'
-                      }`}
-                    >
-                      {txn.is_allocated ? 'Allocated' : 'Pending'}
-                    </span>
+                  <td className="px-4 py-3 text-right text-gray-900 font-semibold">
+                    {formatCurrency(txn.total_amount)}
                   </td>
                   <td className="px-4 py-3 text-center">
                     <button className="text-blue-600 hover:text-blue-800 p-1">
@@ -261,7 +275,7 @@ export default function TransactionsList({ onBack }: TransactionsListProps) {
             <p className="text-sm text-gray-600 mb-1">Total Amount</p>
             <p className="text-2xl font-bold text-green-900">
               {formatCurrency(
-                filteredTransactions.reduce((sum, t) => sum + t.amount_inclusive, 0)
+                filteredTransactions.reduce((sum, t) => sum + t.total_amount, 0)
               )}
             </p>
           </div>
@@ -272,9 +286,9 @@ export default function TransactionsList({ onBack }: TransactionsListProps) {
             </p>
           </div>
           <div className="bg-purple-50 p-4 rounded-lg border border-purple-200">
-            <p className="text-sm text-gray-600 mb-1">Outstanding Balance</p>
+            <p className="text-sm text-gray-600 mb-1">Total Excl. VAT</p>
             <p className="text-2xl font-bold text-purple-900">
-              {formatCurrency(filteredTransactions.reduce((sum, t) => sum + t.balance_due, 0))}
+              {formatCurrency(filteredTransactions.reduce((sum, t) => sum + t.subtotal, 0))}
             </p>
           </div>
         </div>

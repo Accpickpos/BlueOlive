@@ -1,39 +1,56 @@
 'use client';
 
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient, useIsFetching } from '@tanstack/react-query';
 import { getStockSummary } from '@/lib/stockApi';
 import { stockControlApi } from '@/lib/stockControlApi';
 import { Card } from '@/components/ui/card';
 import { 
   Loader, FileText, Activity, Box, DollarSign, 
-  ArrowRight, AlertTriangle, TrendingUp
+  ArrowRight, AlertTriangle, TrendingUp, RefreshCw
 } from 'lucide-react';
 import Link from 'next/link';
+import { fixed } from '@/lib/format';
+
+// Poll interval for the live dashboard figures.
+const LIVE_REFRESH_MS = 15 * 1000;
+
+const liveQueryOptions = {
+  staleTime: 0,
+  refetchInterval: LIVE_REFRESH_MS,
+  refetchOnWindowFocus: true,
+} as const;
+
+const LIVE_QUERY_KEYS = [['stock-summary'], ['low-stock-items'], ['recent-stock-takes']];
 
 export default function StockControlReportsPage() {
-  const { data: summary, isLoading: summaryLoading } = useQuery({
+  const queryClient = useQueryClient();
+
+  const { data: summary, isLoading: summaryLoading, dataUpdatedAt, isError: summaryError } = useQuery({
     queryKey: ['stock-summary'],
     queryFn: getStockSummary,
-    staleTime: 5 * 60 * 1000,
+    ...liveQueryOptions,
   });
 
   const { data: lowStockItems } = useQuery({
     queryKey: ['low-stock-items'],
-    queryFn: () => stockControlApi.stockItems.getLowStock(),
-    staleTime: 30 * 1000,
+    queryFn: () => stockControlApi.stockItems.getLowStock({ page_size: 5 }),
+    ...liveQueryOptions,
   });
 
   const { data: recentStockTakes } = useQuery({
     queryKey: ['recent-stock-takes'],
     queryFn: () => stockControlApi.stockTakes.list({ page_size: 5 }),
-    staleTime: 30 * 1000,
+    ...liveQueryOptions,
   });
 
-  const { data: _monthlyStats } = useQuery({
-    queryKey: ['monthly-stats-summary'],
-    queryFn: () => stockControlApi.monthlyStats.list({ year: new Date().getFullYear() }),
-    staleTime: 30 * 1000,
+  const fetchingCount = useIsFetching({
+    predicate: (q) => LIVE_QUERY_KEYS.some((k) => k[0] === q.queryKey[0]),
   });
+  const isRefreshing = fetchingCount > 0;
+
+  const refreshNow = () => {
+    LIVE_QUERY_KEYS.forEach((queryKey) => queryClient.invalidateQueries({ queryKey }));
+  };
 
   if (summaryLoading) {
     return (
@@ -46,9 +63,28 @@ export default function StockControlReportsPage() {
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div>
-        <h1 className="text-3xl font-bold">Stock Control - Reports</h1>
-        <p className="text-gray-600 mt-1">Generate and view stock reports</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <h1 className="text-3xl font-bold">Stock Control - Reports</h1>
+          <p className="text-gray-600 mt-1">Generate and view stock reports</p>
+        </div>
+        <div className="flex items-center gap-3 text-sm">
+          <span className="flex items-center gap-2 text-gray-600">
+            <span className={`inline-block w-2 h-2 rounded-full ${summaryError ? 'bg-red-500' : 'bg-green-500 animate-pulse'}`} />
+            {summaryError
+              ? 'Live update failed'
+              : `Live · updated ${dataUpdatedAt ? new Date(dataUpdatedAt).toLocaleTimeString('en-ZA') : '—'}`}
+          </span>
+          <button
+            type="button"
+            onClick={refreshNow}
+            disabled={isRefreshing}
+            className="flex items-center gap-1 px-3 py-1.5 rounded border text-gray-700 hover:bg-gray-50 disabled:opacity-60"
+          >
+            <RefreshCw className={`w-4 h-4 ${isRefreshing ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Summary Cards */}
@@ -245,8 +281,8 @@ export default function StockControlReportsPage() {
                     <p className="text-sm text-gray-500 truncate max-w-[200px]">{item.description}</p>
                   </div>
                   <div className="text-right">
-                    <p className="font-medium text-amber-600">{item.quantity_on_hand?.toFixed(0)}</p>
-                    <p className="text-xs text-gray-500">of {item.reorder_quantity?.toFixed(0)}</p>
+                    <p className="font-medium text-amber-600">{fixed(item.quantity_on_hand, 0)}</p>
+                    <p className="text-xs text-gray-500">of {fixed(item.reorder_quantity, 0)}</p>
                   </div>
                 </div>
               ))}

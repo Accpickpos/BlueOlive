@@ -2,123 +2,220 @@
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { stockControlApi } from '@/lib/stockControlApi';
+import { ArrowDown, Loader, X } from 'lucide-react';
 import { Card } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
 import { Pagination } from '@/components/ui/pagination';
-import { Loader, ArrowLeft, ArrowDown } from 'lucide-react';
-import Link from 'next/link';
+import { stockControlApi } from '@/lib/stockControlApi';
+import type { PurchaseHistoryTotals } from '@/lib/types/stockControl';
+import {
+  DateRangeFields,
+  EnquiryHeader,
+  Field,
+  StockCodePicker,
+  SupplierSelect,
+  Toggle,
+  fmtDate,
+  money,
+  qty,
+  td,
+  th,
+} from '@/components/stock-control/enquiries/EnquiryKit';
 
+const PAGE_SIZE = 25;
+
+function TotalsGrid({ totals }: { totals: PurchaseHistoryTotals }) {
+  const tiles = [
+    { label: 'Transactions', value: String(totals.transaction_count) },
+    { label: 'Quantity Received', value: qty(totals.quantity) },
+    { label: 'Exclusive Value', value: money(totals.value_excl) },
+    { label: 'Tax', value: money(totals.tax_value) },
+    { label: 'Inclusive Value', value: money(totals.value_incl) },
+  ];
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-5 gap-4">
+      {tiles.map((t) => (
+        <Card key={t.label} className="p-4">
+          <p className="text-xs text-gray-600 uppercase">{t.label}</p>
+          <p className="text-xl font-bold mt-1">{t.value}</p>
+        </Card>
+      ))}
+    </div>
+  );
+}
+
+/** Manual §3.3 [3310.htm] — Purchase History. */
 export default function PurchaseHistoryPage() {
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
-  const [stockItem, setStockItem] = useState('');
+  const [stockItem, setStockItem] = useState<{ stock_code: string; description: string } | null>(null);
+  const [supplier, setSupplier] = useState('');
+  const [mode, setMode] = useState<'S' | 'T'>('S');
   const [page, setPage] = useState(1);
 
   const { data, isLoading } = useQuery({
-    queryKey: ['purchase-history', dateFrom, dateTo, stockItem, page],
+    queryKey: ['purchase-history', dateFrom, dateTo, stockItem?.stock_code, supplier, mode, page],
     queryFn: () =>
       stockControlApi.enquiries.purchaseHistory({
         date_from: dateFrom || undefined,
         date_to: dateTo || undefined,
-        stock_item: stockItem || undefined,
-        page,
-        page_size: 25,
-      } as any),
+        stock_item: stockItem?.stock_code || undefined,
+        supplier: supplier ? Number(supplier) : undefined,
+        totals_only: mode === 'T' ? 1 : undefined,
+        page: mode === 'S' ? page : undefined,
+        page_size: mode === 'S' ? PAGE_SIZE : undefined,
+      }),
     staleTime: 30 * 1000,
   });
 
-  const totalPages = data ? Math.ceil(data.count / 25) : 1;
+  const rows = data?.results || [];
+  const totalPages = data?.count ? Math.ceil(data.count / PAGE_SIZE) : 1;
+  const reset = () => setPage(1);
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-4">
-        <Link href="/dashboard/admin/stock-control/enquiries">
-          <Button variant="outline" size="sm">
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Back
-          </Button>
-        </Link>
-        <div>
-          <h1 className="text-3xl font-bold">Purchase History</h1>
-          <p className="text-gray-600 mt-1">Incoming stock transactions</p>
-        </div>
-      </div>
+      <EnquiryHeader title="Purchase History" subtitle="Stock purchases with exclusive, tax and inclusive values" />
 
       <Card className="p-4">
         <div className="flex flex-wrap items-end gap-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Stock Code</label>
-            <input
-              type="text"
-              value={stockItem}
-              onChange={(e) => { setStockItem(e.target.value); setPage(1); }}
-              placeholder="Filter by stock code..."
-              className="px-3 py-2 border rounded-lg"
+          <Field label="Display">
+            <Toggle
+              value={mode}
+              onChange={(v) => {
+                setMode(v);
+                reset();
+              }}
+              options={[
+                { value: 'S', label: 'Scroll' },
+                { value: 'T', label: 'Totals only' },
+              ]}
             />
+          </Field>
+          <DateRangeFields
+            from={dateFrom}
+            to={dateTo}
+            onChange={(f, t) => {
+              setDateFrom(f);
+              setDateTo(t);
+              reset();
+            }}
+          />
+          <div className="w-80">
+            {stockItem ? (
+              <Field label="Stock Code">
+                <div className="flex items-center justify-between gap-2 px-3 py-2 border rounded-lg bg-blue-50">
+                  <span className="truncate">
+                    <span className="font-medium font-mono">{stockItem.stock_code}</span>
+                    <span className="text-gray-600 ml-2">{stockItem.description}</span>
+                  </span>
+                  <button
+                    type="button"
+                    title="All items"
+                    onClick={() => {
+                      setStockItem(null);
+                      reset();
+                    }}
+                  >
+                    <X className="w-4 h-4 text-gray-500 hover:text-gray-700" />
+                  </button>
+                </div>
+              </Field>
+            ) : (
+              <StockCodePicker
+                label="Stock Code"
+                placeholder="All items - search code or description..."
+                onSelect={(i) => {
+                  setStockItem({ stock_code: i.stock_code, description: i.description });
+                  reset();
+                }}
+              />
+            )}
           </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">From</label>
-            <input type="date" value={dateFrom} onChange={(e) => { setDateFrom(e.target.value); setPage(1); }} className="px-3 py-2 border rounded-lg" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">To</label>
-            <input type="date" value={dateTo} onChange={(e) => { setDateTo(e.target.value); setPage(1); }} className="px-3 py-2 border rounded-lg" />
-          </div>
+          <SupplierSelect
+            value={supplier}
+            onChange={(v) => {
+              setSupplier(v);
+              reset();
+            }}
+          />
         </div>
       </Card>
 
-      <Card className="p-6">
-        <h2 className="text-xl font-semibold mb-4 flex items-center">
-          <ArrowDown className="w-5 h-5 mr-2 text-green-600" />
-          Incoming Stock
-        </h2>
-        {isLoading ? (
-          <div className="flex items-center justify-center h-32">
-            <Loader className="w-6 h-6 animate-spin text-blue-600" />
-          </div>
-        ) : !data?.results || data.results.length === 0 ? (
-          <p className="text-gray-500 text-center py-12">No incoming stock transactions found</p>
-        ) : (
-          <>
-            <div className="overflow-x-auto">
-              <table className="w-full">
-                <thead>
-                  <tr className="border-b bg-gray-50">
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Date</th>
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Stock Code</th>
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Description</th>
-                    <th className="text-right py-3 px-4 font-medium text-gray-600">Qty In</th>
-                    <th className="text-right py-3 px-4 font-medium text-gray-600">Unit Cost</th>
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Comments</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.results.map((tx: any) => (
-                    <tr key={tx.id} className="border-b hover:bg-gray-50">
-                      <td className="py-3 px-4">
-                        {tx.transaction_date ? new Date(tx.transaction_date).toLocaleDateString('en-ZA') : '-'}
-                      </td>
-                      <td className="py-3 px-4 font-mono">{tx.stock_item}</td>
-                      <td className="py-3 px-4">{tx.stock_item_detail?.description}</td>
-                      <td className="py-3 px-4 text-right text-green-600 font-medium">
-                        +{Number(tx.quantity_in || 0).toFixed(2)}
-                      </td>
-                      <td className="py-3 px-4 text-right">R {Number(tx.unit_cost || 0).toFixed(2)}</td>
-                      <td className="py-3 px-4 text-gray-600">{tx.comments || '-'}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-            {totalPages > 1 && (
-              <div className="mt-4 flex justify-center">
-                <Pagination currentPage={page} totalPages={totalPages} onPageChange={setPage} />
-              </div>
-            )}
-          </>
-        )}
-      </Card>
+      {isLoading ? (
+        <div className="flex items-center justify-center h-32">
+          <Loader className="w-6 h-6 animate-spin text-blue-600" />
+        </div>
+      ) : !data ? null : (
+        <>
+          <TotalsGrid totals={data.totals} />
+
+          {mode === 'S' && (
+            <Card className="p-6">
+              <h2 className="text-xl font-semibold mb-4 flex items-center">
+                <ArrowDown className="w-5 h-5 mr-2 text-green-600" />
+                Stock Purchases
+              </h2>
+              {rows.length === 0 ? (
+                <p className="text-gray-500 text-center py-12">No stock purchases found</p>
+              ) : (
+                <>
+                  <div className="overflow-x-auto">
+                    <table className="w-full">
+                      <thead>
+                        <tr className="border-b bg-gray-50">
+                          <th className={`text-left ${th}`}>Date</th>
+                          <th className={`text-left ${th}`}>Trans No.</th>
+                          <th className={`text-left ${th}`}>Stock Item</th>
+                          <th className={`text-left ${th}`}>Supplier</th>
+                          <th className={`text-right ${th}`}>Qty</th>
+                          <th className={`text-right ${th}`}>Unit Cost</th>
+                          <th className={`text-right ${th}`}>Exclusive</th>
+                          <th className={`text-right ${th}`}>Tax</th>
+                          <th className={`text-right ${th}`}>Inclusive</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {rows.map((tx) => (
+                          <tr key={tx.id} className="border-b hover:bg-gray-50">
+                            <td className={td}>{fmtDate(tx.transaction_date)}</td>
+                            <td className={`${td} font-mono`}>{tx.transaction_number ?? '-'}</td>
+                            <td className={td}>
+                              <span className="font-mono">{tx.stock_item}</span>
+                              <span className="text-gray-500 ml-2">{tx.stock_item_detail?.description}</span>
+                            </td>
+                            <td className={td}>{tx.supplier_name || '-'}</td>
+                            <td className={`text-right ${td} text-green-600 font-medium`}>{qty(tx.quantity_in)}</td>
+                            <td className={`text-right ${td}`}>{money(tx.unit_cost)}</td>
+                            <td className={`text-right ${td}`}>{money(tx.value_excl)}</td>
+                            <td className={`text-right ${td}`}>{money(tx.tax_value)}</td>
+                            <td className={`text-right ${td} font-medium`}>{money(tx.value_incl)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                      <tfoot>
+                        <tr className="bg-gray-100 font-bold">
+                          <td className={td} colSpan={4}>
+                            Period total
+                          </td>
+                          <td className={`text-right ${td}`}>{qty(data.totals.quantity)}</td>
+                          <td />
+                          <td className={`text-right ${td}`}>{money(data.totals.value_excl)}</td>
+                          <td className={`text-right ${td}`}>{money(data.totals.tax_value)}</td>
+                          <td className={`text-right ${td}`}>{money(data.totals.value_incl)}</td>
+                        </tr>
+                      </tfoot>
+                    </table>
+                  </div>
+                  {totalPages > 1 && (
+                    <div className="mt-4 flex justify-center print:hidden">
+                      <Pagination currentPage={page} totalPages={totalPages} onPageChange={setPage} />
+                    </div>
+                  )}
+                </>
+              )}
+            </Card>
+          )}
+        </>
+      )}
     </div>
   );
 }

@@ -348,6 +348,10 @@ export class POSTransactionAPI {
       if (err.response?.data?.detail) {
         throw new Error(err.response.data.detail);
       }
+      // POS actions return business-rule failures (e.g. insufficient stock) as {error: "..."}
+      if (typeof err.response?.data?.error === 'string') {
+        throw new Error(err.response.data.error);
+      }
       if (err.response?.data) {
         // Format validation errors nicely
         const errors = err.response.data;

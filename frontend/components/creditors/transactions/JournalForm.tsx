@@ -1,281 +1,315 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import { AlertCircle } from 'lucide-react';
-import { useCreditorsAPI } from '@/lib/creditorsApi';
-import creditorsApi from '@/lib/creditorsApi';
+import { useState } from 'react';
+import { AlertCircle, ArrowDownCircle, ArrowUpCircle } from 'lucide-react';
+import { creditorsApi } from '@/lib/creditorsApi';
+import type { CreditorAccount, CreditorJournalCreateData } from '@/lib/types/creditors';
+import type { MaybeAxiosError } from '@/lib/types/errors';
+import SupplierAccountStep, {
+  AgePeriodPicker,
+  BalanceDetails,
+  bucketBalance,
+  money,
+  round2,
+  todayISO,
+  useSupplierLedger,
+  type AgePeriod,
+} from './SupplierAccountStep';
+
+type JournalType = 'DJ' | 'CJ';
 
 interface JournalFormProps {
   onComplete: () => void;
 }
 
+const TYPE_INFO: Record<JournalType, { label: string; effect: string; examples: string }> = {
+  DJ: {
+    label: 'Debit Journal',
+    effect: 'Increases the amount you owe this supplier.',
+    examples: 'e.g. invoice under-captured, reversing a payment or credit note posted in error.',
+  },
+  CJ: {
+    label: 'Credit Journal',
+    effect: 'Reduces the amount you owe this supplier.',
+    examples: 'e.g. invoice over-captured, rebate / discount received, writing off a small balance.',
+  },
+};
+
+/**
+ * Journal Entries (Debit / Credit).
+ * Debit or credit → supplier → confirm account → journal date, journal no,
+ * amount, ageing period, creditor note. The full value is pinned to ONE
+ * ageing period (manual's single-ageing-period rule).
+ */
 export default function JournalForm({ onComplete }: JournalFormProps) {
-  const { listSuppliers } = useCreditorsAPI();
-  
-  const [formData, setFormData] = useState({
-    supplier: '',
-    journal_type: 'DEBIT',
-    journal_date: new Date().toISOString().split('T')[0],
+  const { suppliers, loading: suppliersLoading, error: suppliersError } = useSupplierLedger();
+
+  const [journalType, setJournalType] = useState<JournalType>('DJ');
+  const [supplier, setSupplier] = useState<CreditorAccount | null>(null);
+  const [account, setAccount] = useState<CreditorAccount | null>(null);
+  const [accountLoading, setAccountLoading] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+
+  const [form, setForm] = useState({
+    journal_date: todayISO(),
     journal_number: '',
     amount: 0,
-    age_period: 0,
-    additional_reference: '',
+    note: '',
   });
+  const [agePeriod, setAgePeriod] = useState<AgePeriod>('0');
 
-  const [suppliers, setSuppliers] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  const agePeriods = [
-    { value: 0, label: 'Current' },
-    { value: 1, label: '30 Days' },
-    { value: 2, label: '60 Days' },
-    { value: 3, label: '90 Days' },
-    { value: 4, label: '120 Days' },
-    { value: 5, label: '150 Days' },
-    { value: 6, label: '180+ Days' },
-  ];
-
-  useEffect(() => {
-    fetchSuppliers();
-  }, []);
-
-  const fetchSuppliers = async () => {
+  const loadAccount = async (s: CreditorAccount) => {
+    setAccountLoading(true);
     try {
-      const suppliers = await listSuppliers() as any;
-      setSuppliers(suppliers.results || []);
+      setAccount(await creditorsApi.accounts.get(s.id));
     } catch (err) {
-      console.error('Error fetching suppliers:', err);
+      console.error('Failed to load account balances:', err);
+      setAccount(s);
+    } finally {
+      setAccountLoading(false);
     }
   };
 
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
-    const { name, value, type } = e.target;
-    setFormData({
-      ...formData,
-      [name]: type === 'number' ? (name === 'age_period' ? parseInt(value) : parseFloat(value)) : value,
-    });
+  const confirmSupplier = (s: CreditorAccount) => {
+    setSupplier(s);
+    setConfirmed(true);
+    loadAccount(s);
   };
+
+  const signed = journalType === 'DJ' ? form.amount : -form.amount;
+  const total = Number(account?.total_outstanding_balance) || 0;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
     setError('');
     setSuccess('');
+    if (!supplier) return setError('Please select a supplier');
+    if (!form.amount || form.amount <= 0) return setError('Please enter a journal amount');
+    if (!form.note.trim()) return setError('Please enter a creditor note explaining the journal');
 
+    const payload: CreditorJournalCreateData = {
+      creditor: supplier.id,
+      journal_type: journalType,
+      transaction_date: form.journal_date,
+      transaction_reference: form.journal_number,
+      additional_reference: form.note.trim(),
+      journal_amount: round2(form.amount),
+      age_period: agePeriod,
+    };
+
+    setSubmitting(true);
     try {
-      if (!formData.supplier) {
-        throw new Error('Please select a supplier');
-      }
-
-      if (formData.amount <= 0) {
-        throw new Error('Please enter a valid journal amount');
-      }
-
-      const payload = {
-        ...formData,
-        amount: parseFloat(formData.amount.toString()),
-      };
-
-      const response = await creditorsApi.journals.create(payload as any);
-
-      if (!response) {
-        throw new Error('Failed to create journal entry');
-      }
-
-      setSuccess('Journal entry recorded successfully!');
-      setTimeout(() => onComplete(), 2000);
+      const jnl = await creditorsApi.journals.create(payload);
+      setSuccess(
+        `${TYPE_INFO[journalType].label} of ${money(form.amount)} posted to ${supplier.supplier_number} - ${supplier.name}` +
+          (jnl?.transaction_number ? ` (${jnl.transaction_number})` : '')
+      );
+      setForm(f => ({ ...f, journal_number: '', amount: 0, note: '' }));
+      await loadAccount(supplier);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'An error occurred');
+      const e2 = err as MaybeAxiosError;
+      const data = e2?.response?.data;
+      setError(data ? (typeof data === 'string' ? data : JSON.stringify(data)) : e2?.message || 'An error occurred');
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
+  const inputCls =
+    'w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500';
+  const shownError = error || suppliersError;
+  const info = TYPE_INFO[journalType];
+
   return (
-    <div className="bg-white rounded-lg shadow-lg p-6 max-w-2xl">
-      <h2 className="text-2xl font-bold mb-2">Journal Entries</h2>
-      <p className="text-gray-600 mb-6">Debit Journal - Reduce amount owing to Supplier | Credit Journal - Increase amount owing to Supplier</p>
+    <div className="bg-white rounded-lg shadow-lg p-6 max-w-5xl">
+      <h2 className="text-2xl font-bold mb-1">Journal Entries</h2>
+      <p className="text-gray-600 mb-6">Debit / Credit journal adjustments to a supplier account</p>
 
-      {error && (
+      {shownError && (
         <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-          <p className="text-red-800">{error}</p>
+          <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <p className="text-red-800 break-all">{shownError}</p>
         </div>
       )}
-
       {success && (
-        <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded">
+        <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded flex flex-wrap items-center justify-between gap-3">
           <p className="text-green-800">{success}</p>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setSuccess('')} className="px-3 py-1 text-sm bg-green-600 text-white rounded hover:bg-green-700">
+              Another journal
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSuccess('');
+                setSupplier(null);
+                setAccount(null);
+                setConfirmed(false);
+              }}
+              className="px-3 py-1 text-sm border border-green-600 text-green-700 rounded hover:bg-green-100"
+            >
+              Change supplier
+            </button>
+            <button type="button" onClick={onComplete} className="px-3 py-1 text-sm border border-gray-300 text-gray-700 rounded hover:bg-gray-50">
+              Done
+            </button>
+          </div>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Supplier Selection */}
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">
-            Supplier *
-          </label>
-          <select
-            name="supplier"
-            value={formData.supplier}
-            onChange={handleInputChange}
-            required
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            <option value="">Select Supplier</option>
-            {suppliers.map((s: any) => (
-              <option key={s.id} value={s.account_number}>
-                {s.name} ({s.account_number})
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Journal Type */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Journal Type *
-            </label>
-            <select
-              name="journal_type"
-              value={formData.journal_type}
-              onChange={handleInputChange}
-              required
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+      {/* Debit or credit */}
+      <div className="mb-6">
+        <label className="block text-sm font-medium text-gray-700 mb-2">Journal Type</label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          {(['DJ', 'CJ'] as const).map(t => (
+            <button
+              key={t}
+              type="button"
+              onClick={() => setJournalType(t)}
+              className={`text-left p-4 rounded-lg border-2 transition-colors ${
+                journalType === t
+                  ? t === 'DJ'
+                    ? 'border-red-500 bg-red-50'
+                    : 'border-green-500 bg-green-50'
+                  : 'border-gray-200 hover:bg-gray-50'
+              }`}
             >
-              <option value="DEBIT">Debit Journal (Reduce Balance)</option>
-              <option value="CREDIT">Credit Journal (Increase Balance)</option>
-            </select>
+              <div className="flex items-center gap-2 font-semibold">
+                {t === 'DJ' ? (
+                  <ArrowUpCircle className="w-5 h-5 text-red-600" />
+                ) : (
+                  <ArrowDownCircle className="w-5 h-5 text-green-600" />
+                )}
+                {TYPE_INFO[t].label}
+              </div>
+              <p className="text-sm text-gray-700 mt-1">{TYPE_INFO[t].effect}</p>
+              <p className="text-xs text-gray-500 mt-1">{TYPE_INFO[t].examples}</p>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {!confirmed || !supplier ? (
+        <SupplierAccountStep
+          key={supplier?.id ?? 'none'}
+          suppliers={suppliers}
+          loading={suppliersLoading}
+          initialSupplierId={supplier?.id}
+          onConfirm={confirmSupplier}
+          onCancel={onComplete}
+        />
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div className="flex items-center justify-between p-3 bg-blue-50 border border-blue-200 rounded-lg">
+            <p className="font-semibold">
+              <span className="font-mono">{supplier.supplier_number}</span> - {supplier.name}
+            </p>
+            <button type="button" onClick={() => setConfirmed(false)} className="text-sm text-blue-600 hover:text-blue-800">
+              Change
+            </button>
+          </div>
+
+          <BalanceDetails account={account} loading={accountLoading} highlight={agePeriod} />
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Journal Date *</label>
+              <input
+                type="date"
+                value={form.journal_date}
+                onChange={e => setForm({ ...form, journal_date: e.target.value })}
+                required
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Journal No.</label>
+              <input
+                type="text"
+                value={form.journal_number}
+                onChange={e => setForm({ ...form, journal_number: e.target.value })}
+                maxLength={20}
+                placeholder="Your journal / document number"
+                className={inputCls}
+              />
+              <p className="text-xs text-gray-500 mt-1">The system also assigns its own number on save.</p>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Amount *</label>
+              <input
+                type="number"
+                step="0.01"
+                min="0"
+                value={form.amount || ''}
+                onChange={e => setForm({ ...form, amount: parseFloat(e.target.value) || 0 })}
+                required
+                className={`${inputCls} text-lg font-semibold`}
+              />
+            </div>
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Journal Date *
+            <label className="block text-sm font-medium text-gray-700 mb-2">
+              Ageing Period - the full journal value goes into one period
             </label>
-            <input
-              type="date"
-              name="journal_date"
-              value={formData.journal_date}
-              onChange={handleInputChange}
-              required
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-        </div>
-
-        {/* Journal Details */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Journal Number
-            </label>
-            <input
-              type="text"
-              name="journal_number"
-              value={formData.journal_number}
-              onChange={handleInputChange}
-              placeholder="Auto-generated if left blank"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
+            <AgePeriodPicker account={account} value={agePeriod} onChange={setAgePeriod} />
           </div>
 
           <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Journal Amount *
-            </label>
-            <input
-              type="number"
-              name="amount"
-              value={formData.amount}
-              onChange={handleInputChange}
-              required
-              placeholder="0.00"
-              step="0.01"
-              min="0"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+            <label className="block text-sm font-medium text-gray-700 mb-1">Creditor Note *</label>
+            <textarea
+              value={form.note}
+              onChange={e => setForm({ ...form, note: e.target.value })}
+              maxLength={200}
+              rows={2}
+              placeholder={`Why is this journal being passed? ${info.examples.replace(/^e\.g\. /, 'E.g. ')}`}
+              className={inputCls}
             />
+            <p className="text-xs text-gray-500 mt-1">
+              The reason for the adjustment. It is kept with the journal on the supplier&apos;s account history for
+              audit purposes. ({form.note.length}/200)
+            </p>
           </div>
-        </div>
 
-        {/* Age Period */}
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">
-            Age Period (For Open Item Accounts)
-          </label>
-          <select
-            name="age_period"
-            value={formData.age_period}
-            onChange={handleInputChange}
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          >
-            {agePeriods.map((period) => (
-              <option key={period.value} value={period.value}>
-                {period.label}
-              </option>
-            ))}
-          </select>
-        </div>
-
-        {/* Additional Reference */}
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">
-            Additional Reference / Explanation *
-          </label>
-          <textarea
-            name="additional_reference"
-            value={formData.additional_reference}
-            onChange={handleInputChange}
-            rows={4}
-            required
-            placeholder="Enter the reason for this journal entry"
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-        </div>
-
-        {/* Summary */}
-        <div className="border-t pt-6 bg-indigo-50 p-4 rounded-lg">
-          <h3 className="font-semibold text-gray-900 mb-3">Journal Summary</h3>
-          <div className="space-y-2 text-sm">
+          <div className="text-sm bg-gray-50 rounded-lg p-3 space-y-1 max-w-md ml-auto">
             <div className="flex justify-between">
-              <span className="text-gray-600">Type:</span>
-              <span className="font-medium">
-                {formData.journal_type === 'DEBIT' ? 'Debit (Reduce Balance)' : 'Credit (Increase Balance)'}
+              <span>{info.label}</span>
+              <span className={journalType === 'DJ' ? 'text-red-600' : 'text-green-700'}>
+                {journalType === 'DJ' ? '+' : '-'} {money(form.amount)}
               </span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-gray-600">Amount:</span>
-              <span className="font-medium">R {formData.amount.toFixed(2)}</span>
+            <div className="flex justify-between text-gray-600">
+              <span>Period balance after</span>
+              <span>{money(bucketBalance(account, agePeriod) + signed)}</span>
             </div>
-            <div className="flex justify-between">
-              <span className="text-gray-600">Age Period:</span>
-              <span className="font-medium">
-                {agePeriods.find((p) => p.value === formData.age_period)?.label}
-              </span>
+            <div className="flex justify-between font-bold border-t pt-1">
+              <span>Total balance after</span>
+              <span>{money(total + signed)}</span>
             </div>
           </div>
-        </div>
 
-        {/* Buttons */}
-        <div className="flex gap-4 pt-6 border-t">
-          <button
-            type="submit"
-            disabled={loading}
-            className="flex-1 bg-indigo-600 hover:bg-indigo-700 disabled:bg-gray-400 text-white font-bold py-2 px-4 rounded-lg transition-colors"
-          >
-            {loading ? 'Processing...' : 'Record Journal Entry'}
-          </button>
-          <button
-            type="button"
-            onClick={onComplete}
-            className="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-900 font-bold py-2 px-4 rounded-lg transition-colors"
-          >
-            Cancel
-          </button>
-        </div>
-      </form>
+          <div className="flex gap-4 pt-6 border-t">
+            <button
+              type="submit"
+              disabled={submitting}
+              className={`flex-1 ${journalType === 'DJ' ? 'bg-red-600 hover:bg-red-700' : 'bg-green-600 hover:bg-green-700'} disabled:bg-gray-400 text-white font-bold py-2 px-4 rounded-lg transition-colors`}
+            >
+              {submitting ? 'Processing...' : `Post ${info.label}`}
+            </button>
+            <button
+              type="button"
+              onClick={onComplete}
+              className="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-900 font-bold py-2 px-4 rounded-lg transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }

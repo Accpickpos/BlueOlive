@@ -1,363 +1,403 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Plus, Trash2 } from 'lucide-react';
-import { useCreditorsAPI } from '@/lib/creditorsApi';
-import creditorsApi from '@/lib/creditorsApi';
-import { CreditorAccount } from '@/lib/types/creditors';
+import { creditorsApi } from '@/lib/creditorsApi';
+import { settingsApi, type ExpenseCategory } from '@/lib/settingsApi';
+import type {
+  CreditorAccount,
+  CreditorCreditNoteCreateData,
+  CreditorInvoiceCreateData,
+} from '@/lib/types/creditors';
+import type { MaybeAxiosError } from '@/lib/types/errors';
+import SupplierAccountStep, {
+  todayISO,
+  toExclusiveCost,
+  useSupplierLedger,
+  useTaxCodes,
+} from './SupplierAccountStep';
+import { InclExclToggle, NumberCell, TaxSelect, Totals } from './StockTxnFields';
 
-interface LineItem {
+interface ExpenseLine {
   id: string;
-  category: string;
-  description: string;
-  cost: number;
-  tax_code: number;
+  categoryText: string;          // what the user typed / picked
+  category: number | null;       // resolved ExpenseCategory id
+  amount: number;
+  tax_code: number | '';         // '' = system default tax code
 }
 
 interface ExpenseInvoiceFormProps {
   onComplete: () => void;
+  /** 'invoice' = Invoice Capture - Expense; 'return' = Returns - Expense Categories (credit note). */
+  mode?: 'invoice' | 'return';
 }
 
-export default function ExpenseInvoiceForm({ onComplete }: ExpenseInvoiceFormProps) {
-  const { listSuppliers, listExpenseCategories } = useCreditorsAPI();
-  
-  const [formData, setFormData] = useState({
-    supplier: '',
-    invoice_date: new Date().toISOString().split('T')[0],
+const newLine = (): ExpenseLine => ({
+  id: `${Date.now()}-${Math.random()}`,
+  categoryText: '',
+  category: null,
+  amount: 0,
+  tax_code: '',
+});
+
+const catNumber = (c: ExpenseCategory) => String(c.number ?? c.category_number ?? '');
+const catLabel = (c: ExpenseCategory) => `${catNumber(c)} - ${c.name}`;
+
+/**
+ * Invoice Capture - Expense (e.g. Telkom, stationery) and, with mode="return",
+ * Returns - Expense Categories (supplier credit note against expense categories).
+ * Supplier → confirm account → invoice header → expense category lines.
+ * Tax defaults to the system base tax code (Settings), never hard-coded.
+ */
+export default function ExpenseInvoiceForm({ onComplete, mode = 'invoice' }: ExpenseInvoiceFormProps) {
+  const isReturn = mode === 'return';
+  const { suppliers, loading: suppliersLoading, error: suppliersError } = useSupplierLedger();
+  const { taxCodes, defaultTaxCode, rateOf } = useTaxCodes();
+
+  const [categories, setCategories] = useState<ExpenseCategory[]>([]);
+  const [supplier, setSupplier] = useState<CreditorAccount | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+
+  const [header, setHeader] = useState({
+    invoice_date: todayISO(),
+    inclusive_exclusive: 'INC' as 'INC' | 'EXC',
     invoice_number: '',
-    inclusive_of_vat: true,
     additional_reference: '',
   });
+  const [lines, setLines] = useState<ExpenseLine[]>([newLine()]);
 
-  const [lineItems, setLineItems] = useState<LineItem[]>([
-    { id: '1', category: '', description: '', cost: 0, tax_code: 1 },
-  ]);
-
-  const [suppliers, setSuppliers] = useState<CreditorAccount[]>([]);
-  const [expenseCategories, setExpenseCategories] = useState<any[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
+  const inclusive = header.inclusive_exclusive === 'INC';
+  const effTax = (l: ExpenseLine) => (l.tax_code === '' ? defaultTaxCode : l.tax_code);
+
+  // Expense categories usable in Creditors (BOTH / CREDITORS), in number order.
   useEffect(() => {
-    fetchSuppliers();
-    fetchExpenseCategories();
+    let cancelled = false;
+    (async () => {
+      try {
+        const all: ExpenseCategory[] = [];
+        for (let page = 1; page <= 50; page++) {
+          const data = await settingsApi.expenseCategories.list({ is_active: true, page, page_size: 100 });
+          all.push(...(data?.results || []));
+          if (!data?.next) break;
+        }
+        const usable = all
+          .filter(c => c.is_active !== false && (!c.category_type || c.category_type !== 'CASHBOOK'))
+          .sort((a, b) => Number(catNumber(a)) - Number(catNumber(b)));
+        if (!cancelled) setCategories(usable);
+      } catch (err) {
+        console.error('Error fetching expense categories:', err);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
-  const fetchSuppliers = async () => {
-    try {
-      const response = await listSuppliers();
-      setSuppliers(response.results);
-    } catch (err) {
-      console.error('Error fetching suppliers:', err);
+  /** Match typed text to a category: by number, "number - name" label, or name. */
+  const findCategory = (text: string) => {
+    const t = text.trim().toLowerCase();
+    if (!t) return null;
+    return (
+      categories.find(c => catNumber(c) === t) ||
+      categories.find(c => catLabel(c).toLowerCase() === t) ||
+      categories.find(c => c.name.toLowerCase() === t) ||
+      null
+    );
+  };
+
+  const setCategoryText = (id: string, text: string) => {
+    const match = findCategory(text);
+    setLines(ls =>
+      ls.map(l =>
+        l.id === id
+          ? { ...l, categoryText: match ? catLabel(match) : text, category: match ? match.id : null }
+          : l
+      )
+    );
+  };
+
+  const updateLine = (id: string, patch: Partial<ExpenseLine>) =>
+    setLines(ls => ls.map(l => (l.id === id ? { ...l, ...patch } : l)));
+  const addLine = () => setLines(ls => [...ls, newLine()]);
+  const removeLine = (id: string) => setLines(ls => (ls.length > 1 ? ls.filter(l => l.id !== id) : ls));
+
+  const totals = useMemo(() => {
+    let excl = 0;
+    let vat = 0;
+    for (const l of lines) {
+      const gross = Number(l.amount) || 0;
+      const r = rateOf(l.tax_code === '' ? defaultTaxCode : l.tax_code) / 100;
+      const net = inclusive && r ? gross / (1 + r) : gross;
+      excl += net;
+      vat += net * r;
     }
-  };
-
-  const fetchExpenseCategories = async () => {
-    try {
-      const categories = await listExpenseCategories();
-      // Handle paginated response - extract results if available, otherwise use as-is
-      const categoriesData = categories?.results ?? categories;
-      setExpenseCategories(Array.isArray(categoriesData) ? categoriesData : []);
-    } catch (err) {
-      console.error('Error fetching expense categories:', err);
-      setExpenseCategories([]);
-    }
-  };
-
-  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
-    const { name, value, type } = e.target;
-    setFormData({
-      ...formData,
-      [name]: type === 'checkbox' ? (e.target as HTMLInputElement).checked : value,
-    });
-  };
-
-  const handleLineItemChange = (index: number, field: string, value: any) => {
-    const updatedItems = [...lineItems];
-    updatedItems[index] = {
-      ...updatedItems[index],
-      [field]: value,
-    };
-    setLineItems(updatedItems);
-  };
-
-  const addLineItem = () => {
-    setLineItems([
-      ...lineItems,
-      {
-        id: Date.now().toString(),
-        category: '',
-        description: '',
-        cost: 0,
-        tax_code: 1,
-      },
-    ]);
-  };
-
-  const removeLineItem = (index: number) => {
-    if (lineItems.length > 1) {
-      setLineItems(lineItems.filter((_, i) => i !== index));
-    }
-  };
+    return { excl, vat, total: excl + vat };
+  }, [lines, rateOf, defaultTaxCode, inclusive]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setLoading(true);
     setError('');
     setSuccess('');
 
+    if (!supplier) return setError('Please select a supplier');
+    const used = lines.filter(l => l.categoryText.trim() || l.amount);
+    if (used.length === 0) return setError('Please enter at least one expense line');
+    const badCat = used.find(l => !l.category);
+    if (badCat) return setError(`Expense category "${badCat.categoryText || '(blank)'}" was not found`);
+    if (used.some(l => !l.amount)) return setError('Please enter a cost for every line');
+    if (used.some(l => effTax(l) === '')) return setError('Please select a tax code for every line');
+
+    // Backend treats amounts as VAT-exclusive and adds tax on top.
+    const exclAmount = (l: ExpenseLine) => toExclusiveCost(Number(l.amount), inclusive, rateOf(effTax(l)));
+    const common = {
+      creditor: supplier.id,
+      transaction_date: header.invoice_date,
+      additional_reference: header.additional_reference,
+      inclusive_exclusive: header.inclusive_exclusive,
+    };
+
+    setSubmitting(true);
     try {
-      if (!formData.supplier) {
-        throw new Error('Please select a supplier');
+      let doc: { transaction_number?: string } | undefined;
+      if (isReturn) {
+        const payload: CreditorCreditNoteCreateData = {
+          ...common,
+          supplier_credit_note_number: header.invoice_number,
+          line_items: used.map(l => ({
+            expense_category: l.category as number,
+            quantity_returned: 1,
+            unit_cost: exclAmount(l),
+            tax_code: Number(effTax(l)),
+          })),
+        };
+        doc = await creditorsApi.creditNotes.create(payload);
+      } else {
+        const payload: CreditorInvoiceCreateData = {
+          ...common,
+          supplier_invoice_number: header.invoice_number,
+          line_items: used.map(l => ({
+            expense_category: l.category as number,
+            amount: exclAmount(l),
+            tax_code: Number(effTax(l)),
+          })),
+        };
+        doc = await creditorsApi.invoices.create(payload);
       }
-
-      if (lineItems.some(item => !item.category || item.cost === 0)) {
-        throw new Error('Please complete all line items');
-      }
-
-      const inclusiveValue = formData.inclusive_of_vat ? 'INC' as const : 'EXC' as const;
-
-      const payload = {
-        creditor: Number(formData.supplier),
-        transaction_date: formData.invoice_date,
-        supplier_invoice_number: formData.invoice_number,
-        inclusive_exclusive: inclusiveValue,
-        additional_reference: formData.additional_reference,
-        line_items: lineItems.map(item => ({
-          expense_category: Number(item.category),
-          amount: parseFloat(item.cost.toString()),
-          tax_code: parseInt(item.tax_code.toString()),
-        })),
-      };
-
-      const response = await creditorsApi.invoices.create(payload);
-
-      if (!response) {
-        throw new Error('Failed to create transaction');
-      }
-
-      setSuccess('Expense invoice recorded successfully!');
-      setTimeout(() => onComplete(), 2000);
+      setSuccess(
+        `${isReturn ? 'Expense return' : 'Expense invoice'} captured for ${supplier.supplier_number} - ${supplier.name}` +
+          (doc?.transaction_number ? ` (${doc.transaction_number})` : '')
+      );
+      setHeader(h => ({ ...h, invoice_number: '', additional_reference: '' }));
+      setLines([newLine()]);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'An error occurred');
+      const e2 = err as MaybeAxiosError;
+      const data = e2?.response?.data;
+      setError(data ? (typeof data === 'string' ? data : JSON.stringify(data)) : e2?.message || 'An error occurred');
     } finally {
-      setLoading(false);
+      setSubmitting(false);
     }
   };
 
+  const inputCls =
+    'w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500';
+  const shownError = error || suppliersError;
+
   return (
-    <div className="bg-white rounded-lg shadow-lg p-6 max-w-4xl">
-      <h2 className="text-2xl font-bold mb-2">Invoice Capture - Expense</h2>
-      <p className="text-gray-600 mb-6">E.g. Telkom, Stationery Accounts</p>
+    <div className="bg-white rounded-lg shadow-lg p-6 max-w-5xl">
+      <h2 className="text-2xl font-bold mb-1">{isReturn ? 'Returns - Expense Categories' : 'Invoice Capture - Expense'}</h2>
+      <p className="text-gray-600 mb-6">
+        {isReturn ? 'Credit notes received for expense accounts' : 'E.g. Telkom, Stationery Accounts'}
+      </p>
 
-      {error && (
+      {shownError && (
         <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded flex items-start gap-3">
-          <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
-          <p className="text-red-800">{error}</p>
+          <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <p className="text-red-800 break-all">{shownError}</p>
         </div>
       )}
-
       {success && (
-        <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded">
+        <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded flex flex-wrap items-center justify-between gap-3">
           <p className="text-green-800">{success}</p>
+          <div className="flex gap-2">
+            <button type="button" onClick={() => setSuccess('')} className="px-3 py-1 text-sm bg-green-600 text-white rounded hover:bg-green-700">
+              {isReturn ? 'Another return' : 'Another invoice'}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSuccess('');
+                setSupplier(null);
+                setConfirmed(false);
+              }}
+              className="px-3 py-1 text-sm border border-green-600 text-green-700 rounded hover:bg-green-100"
+            >
+              Change supplier
+            </button>
+            <button type="button" onClick={onComplete} className="px-3 py-1 text-sm border border-gray-300 text-gray-700 rounded hover:bg-gray-50">
+              Done
+            </button>
+          </div>
         </div>
       )}
 
-      <form onSubmit={handleSubmit} className="space-y-6">
-        {/* Header Section */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Supplier *
-            </label>
-            <select
-              name="supplier"
-              value={formData.supplier}
-              onChange={handleInputChange}
-              required
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            >
-              <option value="">Select Supplier</option>
-              {suppliers.map((s: any) => (
-                <option key={s.id} value={s.account_number}>
-                  {s.name} ({s.account_number})
-                </option>
-              ))}
-            </select>
+      {!confirmed || !supplier ? (
+        <SupplierAccountStep
+          key={supplier?.id ?? 'none'}
+          suppliers={suppliers}
+          loading={suppliersLoading}
+          initialSupplierId={supplier?.id}
+          onConfirm={s => {
+            setSupplier(s);
+            setConfirmed(true);
+          }}
+          onCancel={onComplete}
+        />
+      ) : (
+        <form onSubmit={handleSubmit} className="space-y-6">
+          <div className="flex items-center justify-between p-3 bg-blue-50 border border-blue-200 rounded-lg">
+            <p className="font-semibold">
+              <span className="font-mono">{supplier.supplier_number}</span> - {supplier.name}
+            </p>
+            <button type="button" onClick={() => setConfirmed(false)} className="text-sm text-blue-600 hover:text-blue-800">
+              Change
+            </button>
           </div>
 
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Invoice Date *
-            </label>
-            <input
-              type="date"
-              name="invoice_date"
-              value={formData.invoice_date}
-              onChange={handleInputChange}
-              required
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">
-              Invoice Number *
-            </label>
-            <input
-              type="text"
-              name="invoice_number"
-              value={formData.invoice_number}
-              onChange={handleInputChange}
-              required
-              placeholder="Supplier's invoice number"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-            />
-          </div>
-
-          <div>
-            <label className="flex items-center gap-2 text-sm font-medium text-gray-700">
+          {/* Header */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Invoice Date *</label>
               <input
-                type="checkbox"
-                name="inclusive_of_vat"
-                checked={formData.inclusive_of_vat}
-                onChange={handleInputChange}
-                className="rounded"
+                type="date"
+                value={header.invoice_date}
+                onChange={e => setHeader({ ...header, invoice_date: e.target.value })}
+                required
+                className={inputCls}
               />
-              Inclusive of VAT
-            </label>
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Amounts are</label>
+              <InclExclToggle value={header.inclusive_exclusive} onChange={v => setHeader({ ...header, inclusive_exclusive: v })} />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">
+                {isReturn ? 'Credit Note / Invoice Number *' : 'Invoice Number *'}
+              </label>
+              <input
+                type="text"
+                value={header.invoice_number}
+                onChange={e => setHeader({ ...header, invoice_number: e.target.value })}
+                required
+                maxLength={50}
+                placeholder={isReturn ? "Supplier's credit note number" : "Supplier's invoice number"}
+                className={inputCls}
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-1">Additional Reference</label>
+              <input
+                type="text"
+                value={header.additional_reference}
+                onChange={e => setHeader({ ...header, additional_reference: e.target.value })}
+                placeholder="Optional"
+                className={inputCls}
+              />
+            </div>
           </div>
-        </div>
 
-        {/* Additional Reference */}
-        <div>
-          <label className="block text-sm font-medium text-gray-700 mb-1">
-            Additional Reference
-          </label>
-          <textarea
-            name="additional_reference"
-            value={formData.additional_reference}
-            onChange={handleInputChange}
-            rows={2}
-            placeholder="Any additional information"
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
-          />
-        </div>
-
-        {/* Line Items */}
-        <div className="border-t pt-6">
-          <h3 className="font-semibold text-gray-900 mb-4">Expense Categories</h3>
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="bg-gray-50">
-                  <th className="px-3 py-2 text-left font-medium text-gray-700">Category</th>
-                  <th className="px-3 py-2 text-left font-medium text-gray-700">Description</th>
-                  <th className="px-3 py-2 text-left font-medium text-gray-700">Cost</th>
-                  <th className="px-3 py-2 text-left font-medium text-gray-700">Tax</th>
-                  <th className="px-3 py-2 text-center font-medium text-gray-700">Action</th>
-                </tr>
-              </thead>
-              <tbody>
-                {lineItems.map((item, index) => (
-                  <tr key={item.id} className="border-b hover:bg-gray-50">
-                    <td className="px-3 py-2">
-                      <select
-                        value={item.category}
-                        onChange={(e) =>
-                          handleLineItemChange(index, 'category', e.target.value)
-                        }
-                        className="w-full px-2 py-1 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
-                      >
-                        <option value="">Select Category</option>
-                        {expenseCategories.map((cat: any) => (
-                          <option key={cat.id} value={cat.category_number}>
-                            {cat.category_name}
-                          </option>
-                        ))}
-                      </select>
-                    </td>
-                    <td className="px-3 py-2">
-                      <input
-                        type="text"
-                        value={item.description}
-                        onChange={(e) =>
-                          handleLineItemChange(index, 'description', e.target.value)
-                        }
-                        placeholder="Description"
-                        className="w-full px-2 py-1 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
-                      />
-                    </td>
-                    <td className="px-3 py-2">
-                      <input
-                        type="number"
-                        value={item.cost}
-                        onChange={(e) =>
-                          handleLineItemChange(index, 'cost', parseFloat(e.target.value))
-                        }
-                        placeholder="0.00"
-                        step="0.01"
-                        className="w-full px-2 py-1 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
-                      />
-                    </td>
-                    <td className="px-3 py-2">
-                      <select
-                        value={item.tax_code}
-                        onChange={(e) =>
-                          handleLineItemChange(index, 'tax_code', parseInt(e.target.value))
-                        }
-                        className="w-full px-2 py-1 border border-gray-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
-                      >
-                        <option value={1}>VAT (14%)</option>
-                        <option value={2}>No VAT</option>
-                      </select>
-                    </td>
-                    <td className="px-3 py-2 text-center">
-                      {lineItems.length > 1 && (
-                        <button
-                          type="button"
-                          onClick={() => removeLineItem(index)}
-                          className="text-red-600 hover:text-red-800"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      )}
-                    </td>
+          {/* Lines */}
+          <div>
+            <h3 className="font-semibold text-gray-900 mb-3">Expense Categories</h3>
+            <datalist id="expense-category-options">
+              {categories.map(c => (
+                <option key={c.id} value={catLabel(c)} />
+              ))}
+            </datalist>
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="bg-gray-50">
+                    <th className="px-3 py-2 text-left font-medium text-gray-700">Category</th>
+                    <th className="px-3 py-2 text-left font-medium text-gray-700 w-36">
+                      Cost ({inclusive ? 'Incl' : 'Excl'})
+                    </th>
+                    <th className="px-3 py-2 text-left font-medium text-gray-700 w-48">Tax Code</th>
+                    <th className="px-3 py-2 w-10" />
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {lines.map(l => {
+                    const invalid = !!l.categoryText.trim() && !l.category;
+                    return (
+                      <tr key={l.id} className="border-b align-top">
+                        <td className="px-3 py-2">
+                          <input
+                            type="text"
+                            list="expense-category-options"
+                            value={l.categoryText}
+                            onChange={e => setCategoryText(l.id, e.target.value)}
+                            placeholder="Type category number or name..."
+                            className={`w-full px-2 py-1 border rounded focus:outline-none focus:ring-1 focus:ring-blue-500 ${
+                              invalid ? 'border-red-400' : 'border-gray-300'
+                            }`}
+                          />
+                          {invalid && <span className="block text-xs text-red-600 mt-1">Category not found</span>}
+                        </td>
+                        <td className="px-3 py-2">
+                          <NumberCell value={l.amount} onChange={v => updateLine(l.id, { amount: v })} />
+                        </td>
+                        <td className="px-3 py-2">
+                          <TaxSelect taxCodes={taxCodes} value={effTax(l)} onChange={v => updateLine(l.id, { tax_code: v })} />
+                        </td>
+                        <td className="px-3 py-2 text-center">
+                          {lines.length > 1 && (
+                            <button type="button" onClick={() => removeLine(l.id)} className="text-red-600 hover:text-red-800">
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            <button
+              type="button"
+              onClick={addLine}
+              className="mt-3 flex items-center gap-2 px-4 py-2 text-blue-600 hover:text-blue-800 font-medium"
+            >
+              <Plus className="w-4 h-4" /> Add Category Line
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={addLineItem}
-            className="mt-3 flex items-center gap-2 px-4 py-2 text-blue-600 hover:text-blue-800 font-medium"
-          >
-            <Plus className="w-4 h-4" />
-            Add Line Item
-          </button>
-        </div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6 border-t pt-6">
+            <div />
+            <Totals rows={[['Total Excl VAT', totals.excl], ['VAT', totals.vat]]} total={[isReturn ? 'Return Total' : 'Invoice Total', totals.total]} />
+          </div>
 
-        {/* Buttons */}
-        <div className="flex gap-4 pt-6 border-t">
-          <button
-            type="submit"
-            disabled={loading}
-            className="flex-1 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-400 text-white font-bold py-2 px-4 rounded-lg transition-colors"
-          >
-            {loading ? 'Processing...' : 'Record Expense Invoice'}
-          </button>
-          <button
-            type="button"
-            onClick={onComplete}
-            className="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-900 font-bold py-2 px-4 rounded-lg transition-colors"
-          >
-            Cancel
-          </button>
-        </div>
-      </form>
+          <div className="flex gap-4 pt-6 border-t">
+            <button
+              type="submit"
+              disabled={submitting}
+              className={`flex-1 ${isReturn ? 'bg-orange-600 hover:bg-orange-700' : 'bg-blue-600 hover:bg-blue-700'} disabled:bg-gray-400 text-white font-bold py-2 px-4 rounded-lg transition-colors`}
+            >
+              {submitting ? 'Processing...' : isReturn ? 'Record Expense Return' : 'Record Expense Invoice'}
+            </button>
+            <button
+              type="button"
+              onClick={onComplete}
+              className="flex-1 bg-gray-300 hover:bg-gray-400 text-gray-900 font-bold py-2 px-4 rounded-lg transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        </form>
+      )}
     </div>
   );
 }

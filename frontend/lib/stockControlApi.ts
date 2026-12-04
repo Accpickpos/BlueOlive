@@ -8,9 +8,11 @@
 import { api } from './api';
 import { ENDPOINTS } from './api-config';
 import type {
+  SalesPurchaseStatisticsResponse,
   StockItem,
   StockItemFilters,
   PaginatedStockItems,
+  PaginatedLowStockItems,
   SpecialDeal,
   SpecialDealCreateData,
   PaginatedSpecialDeals,
@@ -41,16 +43,48 @@ import type {
   BranchStock,
   PaginatedBranchStock,
   ConsolidatedStockItem,
-  GroupOrder,
+  GroupOrder,
   PaginatedGroupOrders,
-  BranchTransfer,
+  BranchTransfer,
   PaginatedBranchTransfers,
   BranchTransferInvoice,
   PaginatedBranchTransferInvoices,
   StockItemPricing,
   StockAdjustment,
   LowStockItem,
+  SalesAggregate,
+  ContributionUnitsResponse,
+  DepartmentHoldingResponse,
+  MonthlySalesSeries,
+  SalesmanAnalysisResponse,
+  SalesmanItemsResponse,
+  AreaAnalysisResponse,
+  PurchaseHistoryResponse,
+  BulkSalesResponse,
+  StockMovementsResponse,
+  SalesmanOption,
+  SalesTrendsResponse,
 } from './types/stockControl';
+
+/**
+ * Fetches every page of a DRF list endpoint (server caps page_size at 100),
+ * accepting either a plain array or a paginated `{results, next}` body.
+ * Used for enquiry filter dropdowns and lookups that need the whole list.
+ */
+async function fetchAllPages<T>(url: string, maxPages = 50): Promise<T[]> {
+  const out: T[] = [];
+  for (let page = 1; page <= maxPages; page++) {
+    const { data } = await api.get<T[] | { results?: T[]; next?: string | null }>(url, {
+      params: { page, page_size: 100 },
+    });
+    if (Array.isArray(data)) return data;
+    out.push(...(data.results || []));
+    if (!data.next) break;
+  }
+  return out;
+}
+
+type DateRange = { date_from?: string; date_to?: string };
 
 // ============================================================================
 // Stock Items
@@ -199,9 +233,18 @@ export const stockControlApi = {
      * the array should read `.results`.
      */
     getLowStock: async (filters?: { search?: string; level?: 'critical' | 'low'; page?: number; page_size?: number }) => {
-      const response = await api.get<PaginatedStockItems>(
+      const response = await api.get<PaginatedLowStockItems>(
         ENDPOINTS.STOCK_CONTROL.STOCK_ITEMS_LOW_STOCK,
         { params: filters }
+      );
+      return response.data;
+    },
+
+    /** Entire filtered reorder list, unpaginated (CSV export). */
+    getLowStockAll: async (filters?: { search?: string; level?: 'critical' | 'low' }) => {
+      const response = await api.get<StockItem[]>(
+        ENDPOINTS.STOCK_CONTROL.STOCK_ITEMS_LOW_STOCK,
+        { params: { ...filters, all: true } }
       );
       return response.data;
     },
@@ -547,38 +590,123 @@ export const stockControlApi = {
     /**
      * Each item's share of total SALE value. ?department=&date_from=&date_to=
      */
-    stockContribution: async (filters?: { department?: number; date_from?: string; date_to?: string }) => {
+    stockContribution: async (filters?: { department?: number } & DateRange) => {
       const response = await api.get<
-        { stock_item_id: string; stock_item__description: string; total_quantity: number; total_value: number; contribution_pct: number }[]
+        (SalesAggregate & { stock_item_id: string; stock_item__description: string; contribution_pct: number })[]
       >(ENDPOINTS.STOCK_CONTROL.STOCK_CONTRIBUTION, { params: filters });
+      return response.data;
+    },
+
+    /** Stock Contribution → Departmental Sales and Stock Holding. */
+    departmentHolding: async (filters?: { valuation?: 'C' | 'S'; include_negative?: 'Y' | 'N' } & DateRange) => {
+      const response = await api.get<DepartmentHoldingResponse>(
+        ENDPOINTS.STOCK_CONTROL.CONTRIBUTION_ANALYSIS,
+        { params: { mode: 'department_holding', ...filters } }
+      );
+      return response.data;
+    },
+
+    /** Stock Contribution → Sales Units by Department / by Supplier. */
+    contributionUnits: async (mode: 'department_units' | 'supplier_units', filters?: DateRange) => {
+      const response = await api.get<ContributionUnitsResponse>(
+        ENDPOINTS.STOCK_CONTROL.CONTRIBUTION_ANALYSIS,
+        { params: { mode, ...filters } }
+      );
       return response.data;
     },
 
     /**
      * SALE transactions grouped by department. ?date_from=&date_to=
      */
-    salesByDepartment: async (filters?: { date_from?: string; date_to?: string }) => {
+    salesByDepartment: async (filters?: DateRange) => {
       const response = await api.get<
-        { department_id: number | null; department__name: string | null; total_quantity: number; total_value: number }[]
+        (SalesAggregate & { department_id: number | null; department__name: string | null })[]
       >(ENDPOINTS.STOCK_CONTROL.SALES_BY_DEPARTMENT, { params: filters });
+      return response.data;
+    },
+
+    /** Sales + purchase statistics, January–December, for every department and all combined. */
+    salesPurchaseStatistics: async (filters: { year: number }) => {
+      const response = await api.get<SalesPurchaseStatisticsResponse>(
+        ENDPOINTS.STOCK_CONTROL.SALES_PURCHASE_STATISTICS,
+        { params: filters }
+      );
+      return response.data;
+    },
+
+    /** Sales Trends: monthly net sales for a year (all items or one), vs the previous year. */
+    salesTrends: async (filters: { year: number; stock_item?: string }) => {
+      const response = await api.get<SalesTrendsResponse>(ENDPOINTS.STOCK_CONTROL.SALES_TRENDS, { params: filters });
+      return response.data;
+    },
+
+    /** Calendar-month sales for one department (or all) with % of total. */
+    salesByDepartmentMonthly: async (filters: { year: number; department?: number }) => {
+      const response = await api.get<MonthlySalesSeries & { year: number }>(
+        ENDPOINTS.STOCK_CONTROL.SALES_BY_DEPARTMENT_MONTHLY,
+        { params: filters }
+      );
+      return response.data;
+    },
+
+    /**
+     * Sales by debtor area and salesman for a year. ?area= number or "none".
+     */
+    areaAnalysis: async (filters: { year: number; area?: string }) => {
+      const response = await api.get<AreaAnalysisResponse>(
+        ENDPOINTS.STOCK_CONTROL.AREA_ANALYSIS,
+        { params: filters }
+      );
+      return response.data;
+    },
+
+    /**
+     * Salesman enquiry: per-salesman YTD summary, plus months when ?salesman= is
+     * set ("me" = the logged-in user). Salesman = user who processed the sale.
+     */
+    salesmanAnalysis: async (filters: { year: number; salesman?: string }) => {
+      const response = await api.get<SalesmanAnalysisResponse>(
+        ENDPOINTS.STOCK_CONTROL.SALESMAN_ANALYSIS,
+        { params: filters }
+      );
+      return response.data;
+    },
+
+    /**
+     * Salesman Performance by stock item: net qty/value per item, split by
+     * salesman. ?year=&month=&salesman=("me")&department=&search=
+     */
+    salesmanItems: async (filters: {
+      year: number;
+      month?: number;
+      salesman?: string;
+      department?: number;
+      search?: string;
+    }) => {
+      const response = await api.get<SalesmanItemsResponse>(ENDPOINTS.STOCK_CONTROL.SALESMAN_ITEMS, {
+        params: filters,
+      });
       return response.data;
     },
 
     /**
      * SALE transactions bucketed by hour of day. ?date_from=&date_to=&department=
      */
-    hourlyAnalysis: async (filters?: { date_from?: string; date_to?: string; department?: number }) => {
+    hourlyAnalysis: async (filters?: { department?: number } & DateRange) => {
       const response = await api.get<
-        { hour: number; total_quantity: number; total_value: number; transaction_count: number }[]
+        (SalesAggregate & { hour: number; transaction_count: number })[]
       >(ENDPOINTS.STOCK_CONTROL.HOURLY_ANALYSIS, { params: filters });
       return response.data;
     },
 
     /**
-     * INCOMING transactions. ?supplier=&stock_item=&date_from=&date_to=
+     * INCOMING transactions with excl/tax/incl values and period totals.
+     * ?supplier=&stock_item=&date_from=&date_to=&totals_only=1
      */
-    purchaseHistory: async (filters?: { supplier?: number; stock_item?: string; date_from?: string; date_to?: string }) => {
-      const response = await api.get<PaginatedStockTransactions>(
+    purchaseHistory: async (
+      filters?: { supplier?: number; stock_item?: string; page?: number; page_size?: number; totals_only?: 1 } & DateRange
+    ) => {
+      const response = await api.get<PurchaseHistoryResponse>(
         ENDPOINTS.STOCK_CONTROL.PURCHASE_HISTORY,
         { params: filters }
       );
@@ -586,19 +714,80 @@ export const stockControlApi = {
     },
 
     /**
-     * Best-selling items by quantity. ?department=&date_from=&date_to=&limit=
+     * Best-selling items. ?by=quantity|value&department=&item_supplier=&date_from=&date_to=&limit=
      */
-    topSellers: async (filters?: { department?: number; date_from?: string; date_to?: string; limit?: number }) => {
+    topSellers: async (
+      filters?: { by?: 'quantity' | 'value'; department?: number; item_supplier?: number; limit?: number } & DateRange
+    ) => {
       const response = await api.get<
-        { stock_item_id: string; stock_item__description: string; total_quantity: number; total_value: number }[]
+        (SalesAggregate & { stock_item_id: string; stock_item__description: string; quantity_on_hand: number })[]
       >(ENDPOINTS.STOCK_CONTROL.TOP_SELLERS, { params: filters });
       return response.data;
     },
 
+    /** Shrink Wrap / Bulk → Bulk Sales grouped by supplier or department. */
+    bulkSales: async (
+      filters?: { group_by?: 'supplier' | 'department'; code_from?: string; code_to?: string } & DateRange
+    ) => {
+      const response = await api.get<BulkSalesResponse>(ENDPOINTS.STOCK_CONTROL.BULK_SALES, { params: filters });
+      return response.data;
+    },
+
+    /** Users who have processed sales, plus the current user (`is_me`). */
+    salesmen: async () => {
+      const response = await api.get<SalesmanOption[]>(ENDPOINTS.STOCK_CONTROL.SALESMEN);
+      return response.data;
+    },
+
+    /** Stock Item History (S/P) for one item. ?types=&debtor_no=&salesman=&date_from=&date_to= */
+    itemHistory: async (
+      stockCode: string,
+      filters: { types: string; debtor?: number; debtor_no?: number; area?: number; salesman?: string; page?: number; page_size?: number } & DateRange
+    ) => {
+      const response = await api.get<PaginatedStockTransactions>(
+        ENDPOINTS.STOCK_CONTROL.STOCK_ITEM_TRANSACTIONS(stockCode),
+        { params: filters }
+      );
+      return response.data;
+    },
+
+    /** Previous / next active stock code (Individual Item enquiry navigation). */
+    itemAdjacent: async (stockCode: string) => {
+      const response = await api.get<{ previous: string | null; next: string | null }>(
+        ENDPOINTS.STOCK_CONTROL.STOCK_ITEM_ADJACENT(stockCode)
+      );
+      return response.data;
+    },
+
+    /** Purchases of one item grouped by month (last 24 months, newest first). */
+    itemPurchasesByMonth: async (stockCode: string) => {
+      const response = await api.get<
+        { year: number; month: number; quantity: number; value: number; transaction_count: number }[]
+      >(ENDPOINTS.STOCK_CONTROL.STOCK_ITEM_PURCHASES_BY_MONTH(stockCode));
+      return response.data;
+    },
+
+    /** Stock Movements for one item: balance b/fwd, running balance, c/fwd. */
+    itemMovements: async (stockCode: string, filters?: DateRange) => {
+      const response = await api.get<StockMovementsResponse>(
+        ENDPOINTS.STOCK_CONTROL.STOCK_ITEM_MOVEMENTS(stockCode),
+        { params: filters }
+      );
+      return response.data;
+    },
+
+    // ── Lookups for enquiry filters ──
+    departments: () =>
+      fetchAllPages<{ id: number; number: number; name: string }>(ENDPOINTS.SETTINGS.DEPARTMENTS),
+    suppliers: () =>
+      fetchAllPages<{ id: number; supplier_number: string; name: string }>(ENDPOINTS.CREDITORS.BASE),
+    packBundles: () => fetchAllPages<PackBundle>(ENDPOINTS.STOCK_CONTROL.PACK_BUNDLES),
+    shrinkWraps: () => fetchAllPages<ShrinkWrap>(ENDPOINTS.STOCK_CONTROL.SHRINK_WRAPS),
+
     /**
      * INCOMING and RETURN transactions together. ?supplier=&stock_item=&date_from=&date_to=
      */
-    receivedReturnedReport: async (filters?: { supplier?: number; stock_item?: string; date_from?: string; date_to?: string; page?: number; page_size?: number }) => {
+    receivedReturnedReport: async (filters?: { supplier?: number; stock_item?: string; item_search?: string; date_from?: string; date_to?: string; page?: number; page_size?: number }) => {
       const response = await api.get<PaginatedStockTransactions>(
         ENDPOINTS.STOCK_CONTROL.RECEIVED_RETURNED_REPORT,
         { params: filters }
@@ -615,18 +804,20 @@ export const stockControlApi = {
     },
 
     /** Sales/cost/profit grouped by item, with monthly trend when ?stock_item= is given. ?year=&stock_item= */
-    statsByItem: async (filters?: { year?: number; stock_item?: string }) => {
+    statsByItem: async (filters?: { year?: number; stock_item?: string; search?: string }) => {
       const response = await api.get<{
         by_item: { stock_item_id: string; description: string; total_quantity: number; total_sales: number; total_cost: number; total_profit: number; margin_pct: number }[];
         by_month: { month: number; total_quantity: number; total_sales: number; total_cost: number; total_profit: number; margin_pct: number }[];
+        /** Active items matching ?search= that had no sales in the year. */
+        unsold_matches?: { stock_item_id: string; description: string }[];
       }>(ENDPOINTS.STOCK_CONTROL.STATS_BY_ITEM, { params: filters });
       return response.data;
     },
 
     /** Items whose average monthly sales quantity <= threshold. ?year=&threshold= */
-    statsSlowMovers: async (filters?: { year?: number; threshold?: number }) => {
+    statsSlowMovers: async (filters?: { year?: number; threshold?: number; search?: string }) => {
       const response = await api.get<
-        { stock_item_id: string; description: string; total_quantity: number; total_sales: number; months_with_data: number; avg_monthly_sales: number }[]
+        { stock_item_id: string; description: string; total_quantity: number; total_sales: number; months_with_data: number; avg_monthly_sales: number; quantity_on_hand?: number; stock_value?: number; last_sale_date?: string | null }[]
       >(ENDPOINTS.STOCK_CONTROL.STATS_SLOW_MOVERS, { params: filters });
       return response.data;
     },
@@ -734,9 +925,10 @@ export const stockControlApi = {
     /**
      * Get variance report
      */
-    getVarianceReport: async (id: number) => {
+    getVarianceReport: async (id: number, options?: { includeZero?: boolean }) => {
       const response = await api.get<StockTakeItem[]>(
-        ENDPOINTS.STOCK_CONTROL.STOCK_TAKE_VARIANCE_REPORT(id)
+        ENDPOINTS.STOCK_CONTROL.STOCK_TAKE_VARIANCE_REPORT(id),
+        { params: options?.includeZero ? { include_zero: true } : undefined }
       );
       return response.data;
     },
@@ -1310,9 +1502,19 @@ export const recordTransaction = async (data: {
 /**
  * Get stock summary
  */
-export const getStockSummary = async () => {
-  const response = await api.get(
-    ENDPOINTS.STOCK_CONTROL.STOCK_ITEMS
+export interface StockSummary {
+  total_items: number;
+  active_items: number;
+  inactive_items: number;
+  low_stock_count: number;
+  out_of_stock_count: number;
+  total_value: number;
+  generated_at: string;
+}
+
+export const getStockSummary = async (): Promise<StockSummary> => {
+  const response = await api.get<StockSummary>(
+    ENDPOINTS.STOCK_CONTROL.STOCK_ITEMS_SUMMARY
   );
   return response.data;
 };

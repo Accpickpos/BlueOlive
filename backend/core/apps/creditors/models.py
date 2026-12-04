@@ -738,13 +738,38 @@ class CreditorCreditNoteLineItem(TimeStampedModel):
     )
     line_number = models.PositiveSmallIntegerField(default=1)
 
+    # A credit note line is EITHER a stock return (stock_item, moves stock
+    # back to the supplier) OR an expense return (expense_category, reverses
+    # the expense ledger) — "Returns - Expense Categories" in the manual.
     stock_item = models.ForeignKey(
         "stock_control.StockItem",
         on_delete=models.PROTECT,
         related_name="creditor_cn_lines",
+        null=True,
+        blank=True,
+    )
+    expense_category = models.ForeignKey(
+        ExpenseCategory,
+        on_delete=models.PROTECT,
+        limit_choices_to={"category_type__in": ["BOTH", "CREDITORS"]},
+        related_name="creditor_credit_note_lines",
+        null=True,
+        blank=True,
+    )
+    # Set when this credit note line is an RFC "Credit Granted" — the stock
+    # already left when the RFC was sent, so no second stock movement.
+    rfc_line = models.ForeignKey(
+        "RFCLineItem",
+        on_delete=models.PROTECT,
+        related_name="credit_note_lines",
+        null=True,
+        blank=True,
     )
     quantity_returned = models.DecimalField(
-        max_digits=15, decimal_places=2, validators=[MinValueValidator(Decimal("0.01"))]
+        max_digits=15,
+        decimal_places=2,
+        default=Decimal("1"),
+        validators=[MinValueValidator(Decimal("0.01"))],
     )
     unit_cost = models.DecimalField(max_digits=15, decimal_places=2)
     tax_code = models.ForeignKey(TaxCode, on_delete=models.PROTECT)
@@ -763,6 +788,15 @@ class CreditorCreditNoteLineItem(TimeStampedModel):
         db_table = "creditor_credit_note_line_items"
         ordering = ["line_number"]
         unique_together = [["credit_note", "line_number"]]
+        constraints = [
+            models.CheckConstraint(
+                condition=(
+                    models.Q(stock_item__isnull=False, expense_category__isnull=True)
+                    | models.Q(stock_item__isnull=True, expense_category__isnull=False)
+                ),
+                name="cn_line_stock_xor_expense",
+            )
+        ]
 
     def save(self, *args, **kwargs):
         self.line_subtotal = self.quantity_returned * self.unit_cost
@@ -787,6 +821,24 @@ class CreditorPayment(AgedBalanceMixin, CreditorTransaction):
         PaymentMethod, on_delete=models.PROTECT, null=True, blank=True
     )
     is_unallocated = models.BooleanField(default=False)
+    # Manual "Post Payment(s)": the operator chooses which ageing period the
+    # payment settles (Current / 30 … 150 days). The payment's open item is
+    # pinned to that bucket instead of being aged from a date.
+    AGE_PERIOD_CHOICES = [
+        ("0", "Current"),
+        ("1", "30 Days"),
+        ("2", "60 Days"),
+        ("3", "90 Days"),
+        ("4", "120 Days"),
+        ("5", "150 Days"),
+        ("6", "180+ Days"),
+    ]
+    age_period = models.CharField(
+        max_length=1,
+        choices=AGE_PERIOD_CHOICES,
+        default="0",
+        help_text="Ageing bucket this payment (and its settlement discount) reduces.",
+    )
 
     # --- System-calculated on save ---
     settlement_discount_amount = models.DecimalField(
@@ -1247,7 +1299,10 @@ class RFC(TimeStampedModel):
     )
     # DBF: RFCNO N(6) — stored as char for display consistency
     rfc_number = models.CharField(
-        max_length=6, unique=True, help_text="RFCNO — N(6) in DBF"
+        max_length=6,
+        unique=True,
+        blank=True,
+        help_text="RFCNO — N(6) in DBF. Auto-assigned (next number) when left blank.",
     )
 
     # FIX #5: nullable — no return_date equivalent in supcrmas.dbf; set from DATESENT on import
@@ -1284,6 +1339,30 @@ class RFC(TimeStampedModel):
         verbose_name = "RFC (Return For Credit)"
         verbose_name_plural = "RFCs (Returns For Credit)"
 
+    def save(self, *args, **kwargs):
+        if not self.rfc_number:
+            numbers = RFC.objects.values_list("rfc_number", flat=True)
+            highest = max((int(n) for n in numbers if n and n.isdigit()), default=0)
+            self.rfc_number = f"{highest + 1:06d}"
+        super().save(*args, **kwargs)
+
+    def refresh_status(self, resolved_on=None):
+        """
+        Once every line is fully credited / replaced, close the RFC:
+        RE if everything came back as replacement stock, otherwise CR.
+        """
+        lines = list(self.line_items.all())
+        if self.status != "PE" or not lines:
+            return
+        if any(line.quantity_outstanding > 0 for line in lines):
+            return
+        all_replaced = all(
+            (line.quantity_credited or 0) == 0 for line in lines
+        )
+        self.status = "RE" if all_replaced else "CR"
+        self.date_returned = resolved_on or timezone.now().date()
+        self.save(update_fields=["status", "date_returned", "updated_at"])
+
     def __str__(self):
         return f"RFC-{self.rfc_number} — {self.creditor.name}"
 
@@ -1311,6 +1390,16 @@ class RFCLineItem(TimeStampedModel):
         blank=True,
         help_text="QTYCRED N(10,2)",
     )
+
+    # Stock Replaced: quantity the supplier sent back as replacement stock
+    # (Credit Granted quantities live in quantity_credited).
+    quantity_replaced = models.DecimalField(
+        max_digits=10, decimal_places=2, default=0, help_text="Qty replaced by supplier"
+    )
+    replacement_reference = models.CharField(
+        max_length=20, blank=True, help_text="Supplier doc number of the last replacement"
+    )
+    replacement_date = models.DateField(null=True, blank=True)
 
     # FIX #6: QTY field was missing from original
     quantity_stock = models.DecimalField(
@@ -1375,9 +1464,24 @@ class RFCLineItem(TimeStampedModel):
         ordering = ["line_number"]
         unique_together = [["rfc", "line_number"]]
 
+    @property
+    def quantity_outstanding(self):
+        """Still with the supplier: sent − credited − replaced."""
+        return (
+            (self.quantity_returned or 0)
+            - (self.quantity_credited or 0)
+            - (self.quantity_replaced or 0)
+        )
+
     def save(self, *args, **kwargs):
         if not self.unit_cost:
-            self.unit_cost = self.stock_item.cost_price
+            # Captured cost (line_value / qty) wins over the stock cost price.
+            if self.line_value and self.quantity_returned:
+                self.unit_cost = (self.line_value / self.quantity_returned).quantize(
+                    Decimal("0.01")
+                )
+            else:
+                self.unit_cost = self.stock_item.cost_price
         # Use line_value (VAL from DBF) if set; otherwise calculate from quantity * unit_cost
         if not self.line_value:
             self.line_value = self.quantity_returned * self.unit_cost

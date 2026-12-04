@@ -7,16 +7,18 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select';
 import {
-  Loader, ArrowLeft, Layers, Download,
-  TrendingUp, Percent
+  Loader, ArrowLeft, Layers, TrendingUp, Percent
 } from 'lucide-react';
 import Link from 'next/link';
+import { ReportActions } from '@/components/reports/ReportActions';
+import { fmtMoney, fmtNum, fmtPct, type ReportDocument } from '@/lib/reportExport';
+import { num } from '@/lib/format';
 import { Pagination } from '@/components/ui/pagination';
 
 export default function DepartmentAnalysisPage() {
   const [page, setPage] = useState(1);
   const [year, setYear] = useState(new Date().getFullYear());
-  const [selectedDepartment, setSelectedDepartment] = useState('');
+  const [selectedDepartment, setSelectedDepartment] = useState('all');
 
   const years = Array.from({ length: 5 }, (_, i) => new Date().getFullYear() - i);
 
@@ -29,20 +31,22 @@ export default function DepartmentAnalysisPage() {
   const { data: rows, isLoading: statsLoading } = useQuery({
     queryKey: ['stats-by-department', year],
     queryFn: () => stockControlApi.enquiries.statsByDepartment({ year }),
-    staleTime: 30 * 1000,
+    staleTime: 0,
+    refetchInterval: 30 * 1000,
+    refetchOnWindowFocus: true,
   });
 
   const departments = (rows || []).map((r) => ({ id: r.department_id, name: r.department_name }));
 
   const byDepartment = (rows || [])
-    .filter((r) => !selectedDepartment || r.department_name === selectedDepartment)
+    .filter((r) => selectedDepartment === 'all' || r.department_name === selectedDepartment)
     .map((r) => ({
       name: r.department_name,
       totalSales: Number(r.total_sales || 0),
       totalCost: Number(r.total_cost || 0),
       totalProfit: Number(r.total_profit || 0),
       quantitySold: Number(r.total_quantity || 0),
-      margin: r.margin_pct,
+      margin: num(r.margin_pct),
       itemCount: r.item_count,
     }));
 
@@ -63,31 +67,39 @@ export default function DepartmentAnalysisPage() {
 
   const paginatedDepts = byDepartment.slice((page - 1) * 10, page * 10);
 
-  const exportToCSV = () => {
-    const headers = ['Department', 'Item Count', 'Qty Sold', 'Total Sales', 'Total Cost', 'Gross Profit', 'Margin %'];
-    const rows = byDepartment.map((dept: any) => [
-      dept.name,
-      dept.itemCount,
-      dept.quantitySold,
-      dept.totalSales.toFixed(2),
-      dept.totalCost.toFixed(2),
-      dept.totalProfit.toFixed(2),
-      dept.margin.toFixed(2)
-    ]);
 
-    const csvContent = [headers, ...rows].map(row => row.join(',')).join('\n');
-    const blob = new Blob([csvContent], { type: 'text/csv' });
-    const url = window.URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `department-analysis-${year}.csv`;
-    a.click();
-  };
+  const getReport = (): ReportDocument => ({
+    title: 'Department Sales Report',
+    fileName: `department-sales-${year}`,
+    filters: [
+      ['Year', String(year)],
+      ['Department', selectedDepartment === 'all' ? 'All departments' : selectedDepartment],
+    ],
+    summary: totals
+      ? [
+          ['Total sales', fmtMoney(totals.sales)],
+          ['Total cost', fmtMoney(totals.cost)],
+          ['Gross profit', fmtMoney(totals.profit)],
+          ['Margin', fmtPct(totals.margin)],
+        ]
+      : [],
+    columns: [
+      { label: 'Department' }, { label: 'Items', align: 'right' }, { label: 'Qty Sold', align: 'right' },
+      { label: 'Sales', align: 'right' }, { label: 'Cost', align: 'right' }, { label: 'Gross Profit', align: 'right' },
+      { label: 'Margin', align: 'right' },
+    ],
+    rows: byDepartment.map((d) => [
+      d.name, d.itemCount, fmtNum(d.quantitySold), fmtMoney(d.totalSales), fmtMoney(d.totalCost), fmtMoney(d.totalProfit), fmtPct(d.margin),
+    ]),
+    totals: totals
+      ? ['TOTAL', '', fmtNum(totals.quantity), fmtMoney(totals.sales), fmtMoney(totals.cost), fmtMoney(totals.profit), fmtPct(totals.margin)]
+      : undefined,
+  });
 
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         <Link href="/dashboard/admin/stock-control/reports">
           <Button variant="outline" size="sm">
             <ArrowLeft className="w-4 h-4 mr-2" />
@@ -98,6 +110,7 @@ export default function DepartmentAnalysisPage() {
           <h1 className="text-3xl font-bold">Department Analysis</h1>
           <p className="text-gray-600 mt-1">Sales analysis by department</p>
         </div>
+        <ReportActions className="ml-auto" getReport={getReport} disabled={statsLoading || byDepartment.length === 0} />
       </div>
 
       {/* Filters */}
@@ -124,18 +137,13 @@ export default function DepartmentAnalysisPage() {
                 <SelectValue placeholder="All Departments" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="">All Departments</SelectItem>
+                <SelectItem value="all">All Departments</SelectItem>
                 {departments.map((dept: any) => (
                   <SelectItem key={dept.id} value={dept.name}>{dept.name}</SelectItem>
                 ))}
               </SelectContent>
             </Select>
           </div>
-
-          <Button onClick={exportToCSV} variant="outline">
-            <Download className="w-4 h-4 mr-2" />
-            Export CSV
-          </Button>
         </div>
       </Card>
 
@@ -178,7 +186,7 @@ export default function DepartmentAnalysisPage() {
       {/* Department Table */}
       <Card className="p-6">
         <h3 className="text-lg font-semibold mb-4">Sales by Department</h3>
-        
+
         {statsLoading ? (
           <div className="flex items-center justify-center h-64">
             <Loader className="w-8 h-8 animate-spin text-blue-600" />

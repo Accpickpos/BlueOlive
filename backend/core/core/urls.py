@@ -27,6 +27,7 @@ from apps.messaging.urls import urlpatterns as messaging_urls
 from apps.pos.urls import router as pos_router
 from apps.purchase_orders.urls import router as purchase_orders_router
 from apps.settings.urls import router as settings_router
+from apps.settings.views import EmailDocumentView
 from apps.stock_control.urls import router as stock_control_router
 from apps.stockfinder.urls import router as stockfinder_router
 
@@ -87,6 +88,8 @@ v1_api_patterns = [
     path("stock-control/", include(stock_control_router.urls)),
     path("purchase-orders/", include(purchase_orders_router.urls)),
     path("pos/", include(pos_router.urls)),
+    # Not on the router, so it must be routed explicitly (it was 404 before).
+    path("settings/email-document/", EmailDocumentView.as_view(), name="email-document"),
     path("settings/", include(settings_router.urls)),
     path("general-ledger/", include(general_ledger_urls)),
     path("messaging/", include(messaging_urls)),
@@ -131,6 +134,7 @@ urlpatterns = [
     path("api/stock-control/", include(stock_control_router.urls)),
     path("api/purchase-orders/", include(purchase_orders_router.urls)),
     path("api/pos/", include(pos_router.urls)),
+    path("api/settings/email-document/", EmailDocumentView.as_view()),
     path("api/settings/", include(settings_router.urls)),
     path("api/general-ledger/", include(general_ledger_urls)),
     path("api/messaging/", include(messaging_urls)),
