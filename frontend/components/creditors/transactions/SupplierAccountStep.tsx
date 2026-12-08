@@ -15,11 +15,12 @@ import { settingsApi, type TaxCode } from '@/lib/settingsApi';
 import { api } from '@/lib/api';
 import { ENDPOINTS } from '@/lib/api-config';
 import type { CreditorAccount } from '@/lib/types/creditors';
+import { toLocalISODate } from '@/lib/localDate';
 
 export const money = (n: number | string | undefined | null) =>
   `R ${(Number(n) || 0).toLocaleString('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-export const todayISO = () => new Date().toISOString().split('T')[0];
+export const todayISO = () => toLocalISODate();
 
 /**
  * The backend line models always treat unit_cost as VAT-exclusive and add VAT

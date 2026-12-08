@@ -5,6 +5,7 @@ import { Plus, AlertCircle, CheckCircle2, Trash2 } from 'lucide-react';
 import cashBookApi from '@/lib/cashBookApi';
 import { ExpenseCategory, OtherExpenseTransaction } from '@/lib/types/cashBook';
 import { BalanceCard } from '@/components/cash-book';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface OtherExpenseEntry extends OtherExpenseTransaction {
   vat_rate?: number;
@@ -19,7 +20,7 @@ export default function OtherExpensesEntryPage() {
 
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState<Partial<OtherExpenseEntry>>({
-    date: new Date().toISOString().split('T')[0],
+    date: toLocalISODate(),
     description: '',
     amount: 0,
     expense_category_id: 0,
@@ -124,7 +125,7 @@ export default function OtherExpensesEntryPage() {
       setSuccess('Other expense entry created successfully!');
       
       setFormData({
-        date: new Date().toISOString().split('T')[0],
+        date: toLocalISODate(),
         description: '',
         amount: 0,
         expense_category_id: 0,

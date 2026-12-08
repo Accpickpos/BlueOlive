@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader, Trash2, Plus } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface GRNLineItem {
   id?: number;
@@ -36,7 +37,7 @@ export default function StockReceiptForm() {
   const [formData, setFormData] = useState<GRNData>({
     supplier_id: 0,
     invoice_number: '',
-    invoice_date: new Date().toISOString().split('T')[0],
+    invoice_date: toLocalISODate(),
     vat_option: 'I',
     line_items: [{ stock_code: '', description: '', quantity: 0, unit_cost: 0, tax_rate: 14 }],
     surcharge: 0,

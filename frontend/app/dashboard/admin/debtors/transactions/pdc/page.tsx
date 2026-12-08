@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import PostDatedChequeForm from '@/components/debtors/forms/PostDatedChequeForm';
 import type { PostDatedCheque } from '@/lib/types/debtors';
 import { Badge } from '@/components/ui/badge';
+import { toLocalISODate } from '@/lib/localDate';
 export default function PDCPage() {
   const [debtorId, setDebtorId] = useState<number | null>(null);
   const [refreshTrigger, setRefreshTrigger] = useState(0);
@@ -39,7 +40,7 @@ export default function PDCPage() {
         await debtorsApi.pdcs.updateStatus(
           pdc.id,
           newStatus as any,
-          new Date().toISOString().split('T')[0]
+          toLocalISODate()
         );
         setRefreshTrigger((prev) => prev + 1);
       } catch (err) {

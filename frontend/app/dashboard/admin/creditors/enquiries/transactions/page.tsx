@@ -7,13 +7,14 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader, Search } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function TransactionScrollPage() {
   const [searchTerm, setSearchTerm] = useState('');
   const [filters, setFilters] = useState({
     transaction_type: '',
     date_from: '',
-    date_to: new Date().toISOString().split('T')[0],
+    date_to: toLocalISODate(),
   });
   const [page, setPage] = useState(1);
 

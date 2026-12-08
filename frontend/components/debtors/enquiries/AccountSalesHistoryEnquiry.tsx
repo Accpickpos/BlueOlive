@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { apiRequest } from '@/lib/api';
 import DebtorSearch from './DebtorSearch';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface SalesTransaction {
   id: string;
@@ -39,8 +40,8 @@ const TYPE_BADGE: Record<string, string> = {
 };
 
 export default function AccountSalesHistoryEnquiry() {
-  const [startDate, setStartDate] = useState(new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState(toLocalISODate(new Date(new Date().getFullYear(), 0, 1)));
+  const [endDate, setEndDate] = useState(toLocalISODate());
   const [accountNumber, setAccountNumber] = useState('');
   const [accountData, setAccountData] = useState<AccountData | null>(null);
   const [loading, setLoading] = useState(false);

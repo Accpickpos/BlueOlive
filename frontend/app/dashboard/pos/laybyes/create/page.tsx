@@ -11,6 +11,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ArrowLeft, AlertCircle, CheckCircle, Plus, Trash2 } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface DraftLine {
   stock_code: string;
@@ -38,7 +39,7 @@ export default function CreateLaybyePage() {
   const defaultExpiryDate = () => {
     const d = new Date();
     d.setMonth(d.getMonth() + 3);
-    return d.toISOString().split('T')[0];
+    return toLocalISODate(d);
   };
 
   const [formData, setFormData] = useState({
@@ -46,7 +47,7 @@ export default function CreateLaybyePage() {
     customer_name: '',
     telephone: '',
     deposit_amount: '',
-    laybye_date: new Date().toISOString().split('T')[0],
+    laybye_date: toLocalISODate(),
     expiry_date: defaultExpiryDate(),
     item_description: '',
   });
@@ -156,7 +157,7 @@ export default function CreateLaybyePage() {
       });
 
       setSuccess('Laybye created — items reserved into laybye stock');
-      setTimeout(() => router.push(`/dashboard/pos/laybays`), 1500);
+      setTimeout(() => router.push(`/dashboard/pos/laybyes/listing`), 1500);
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, 'Failed to create laybye'));
     } finally {

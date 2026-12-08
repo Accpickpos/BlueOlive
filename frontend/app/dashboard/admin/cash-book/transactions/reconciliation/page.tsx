@@ -6,6 +6,7 @@ import cashBookApi from '@/lib/cashBookApi';
 import { getApiErrorMessage } from '@/lib/api';
 import { BankReconciliation } from '@/lib/types/cashBook';
 import { ReconciliationStatus, BalanceCard } from '@/components/cash-book';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface TaggableTransaction {
   id: number;
@@ -33,9 +34,9 @@ export default function BankReconciliationPage() {
   const [tagLoading, setTagLoading] = useState(false);
 
   const [formData, setFormData] = useState({
-    reconciliation_date: new Date().toISOString().split('T')[0],
+    reconciliation_date: toLocalISODate(),
     bank_account_number: '',
-    statement_date: new Date().toISOString().split('T')[0],
+    statement_date: toLocalISODate(),
     statement_number: '',
     opening_balance: 0,
     closing_balance_per_statement: 0,
@@ -89,9 +90,9 @@ export default function BankReconciliationPage() {
       setSuccess('Bank reconciliation created successfully!');
 
       setFormData({
-        reconciliation_date: new Date().toISOString().split('T')[0],
+        reconciliation_date: toLocalISODate(),
         bank_account_number: '',
-        statement_date: new Date().toISOString().split('T')[0],
+        statement_date: toLocalISODate(),
         statement_number: '',
         opening_balance: 0,
         closing_balance_per_statement: 0,

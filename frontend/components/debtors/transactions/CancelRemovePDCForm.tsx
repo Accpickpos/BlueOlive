@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { debtorsApi } from '@/lib/debtorsApi';
 import { apiRequest, getApiErrorMessage } from '@/lib/api';
 import type { MaybeAxiosError } from '@/lib/types/errors';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface DebtorOption {
   id: number;
@@ -32,7 +33,7 @@ export default function CancelRemovePDCForm() {
   const [formData, setFormData] = useState<CancelPDCData>({
     pdc_id: 0,
     cancellation_reason: 'CUSTOMER_REQUEST',
-    cancellation_date: new Date().toISOString().split('T')[0],
+    cancellation_date: toLocalISODate(),
     notes: '',
   });
 
@@ -96,7 +97,7 @@ export default function CancelRemovePDCForm() {
         debtor_account: debtor?.account || '',
         amount: parseFloat(pdc.amount),
         pdc_date: pdc.expected_date,
-        posting_date: pdc.created_at?.split('T')[0] || new Date().toISOString().split('T')[0],
+        posting_date: pdc.created_at?.split('T')[0] || toLocalISODate(),
       });
       const isCancellable = (pdc: any) => pdc.status !== 'CLEARED' && pdc.status !== 'DISHONOURED';
       let pdcs: PDCRecord[] = [];
@@ -163,7 +164,7 @@ export default function CancelRemovePDCForm() {
       setFormData({
         pdc_id: 0,
         cancellation_reason: 'CUSTOMER_REQUEST',
-        cancellation_date: new Date().toISOString().split('T')[0],
+        cancellation_date: toLocalISODate(),
         notes: '',
       });
       setSelectedPDC(null);

@@ -41,6 +41,8 @@ from .models import (
     JobCard,
     JobCardLine,
     Laybye,
+    LaybyeLine,
+    LaybyePayment,
     Payout,
     Quotation,
     ReceiptOnAccount,
@@ -73,6 +75,7 @@ from .serializers import (
     LaybyeCreateSerializer,
     LaybyeDetailSerializer,
     LaybyeListSerializer,
+    LaybyeUpdateSerializer,
     PayoutSerializer,
     QuotationCreateSerializer,
     QuotationDetailSerializer,
@@ -488,7 +491,11 @@ class LaybyeViewSet(
     access_module = "pos"
     # check_expired is a read-only lookup posted as a POST body, not a
     # mutation.
-    action_function_types = {"check_expired": "ENQUIRY"}
+    action_function_types = {
+        "check_expired": "ENQUIRY",
+        "transactions": "ENQUIRY",
+        "stock_on_laybye": "ENQUIRY",
+    }
     queryset = Laybye.objects.all()
     permission_classes = [IsAuthenticated]
     filter_backends = [DjangoFilterBackend]
@@ -502,7 +509,19 @@ class LaybyeViewSet(
             return LaybyeListSerializer
         if self.action == "create":
             return LaybyeCreateSerializer
+        if self.action in ("update", "partial_update"):
+            return LaybyeUpdateSerializer
         return LaybyeDetailSerializer
+
+    def update(self, request, *args, **kwargs):
+        """Modify Laybye: header fields only, returns the full detail."""
+        partial = kwargs.pop("partial", False)
+        instance = self.get_object()
+        serializer = self.get_serializer(instance, data=request.data, partial=partial)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        instance.refresh_from_db()
+        return Response(LaybyeDetailSerializer(instance).data)
 
     def get_queryset(self):
         """Optimize queryset."""
@@ -644,6 +663,147 @@ class LaybyeViewSet(
             POSStateException,
         ) as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=["get"])
+    def transactions(self, request):
+        """
+        Laybye transactions report: every money movement on laybyes in a
+        date range — deposits (new laybyes), payments, and cancellation
+        refunds. Query params: date_from, date_to (YYYY-MM-DD), laybye_number.
+        """
+        date_from = request.query_params.get("date_from")
+        date_to = request.query_params.get("date_to")
+        number = request.query_params.get("laybye_number")
+
+        laybyes = Laybye.objects.all()
+        payments = LaybyePayment.objects.select_related("laybye")
+        if number:
+            laybyes = laybyes.filter(laybye_number__icontains=number)
+            payments = payments.filter(laybye__laybye_number__icontains=number)
+
+        new_qs = laybyes
+        cancel_qs = laybyes.filter(status="CANCELLED")
+        if date_from:
+            new_qs = new_qs.filter(laybye_date__gte=date_from)
+            payments = payments.filter(payment_date__gte=date_from)
+            cancel_qs = cancel_qs.filter(updated_at__date__gte=date_from)
+        if date_to:
+            new_qs = new_qs.filter(laybye_date__lte=date_to)
+            payments = payments.filter(payment_date__lte=date_to)
+            cancel_qs = cancel_qs.filter(updated_at__date__lte=date_to)
+
+        rows = []
+        for lb in new_qs:
+            rows.append(
+                {
+                    "date": lb.laybye_date,
+                    "type": "NEW",
+                    "type_display": "New laybye (deposit)",
+                    "laybye_id": lb.id,
+                    "laybye_number": lb.laybye_number,
+                    "customer_name": lb.customer_name,
+                    "amount": lb.deposit_amount,
+                }
+            )
+        for p in payments:
+            rows.append(
+                {
+                    "date": p.payment_date,
+                    "type": "PAYMENT",
+                    "type_display": "Payment received",
+                    "laybye_id": p.laybye_id,
+                    "laybye_number": p.laybye.laybye_number,
+                    "customer_name": p.laybye.customer_name,
+                    "amount": p.amount,
+                }
+            )
+        for lb in cancel_qs:
+            rows.append(
+                {
+                    # No dedicated cancel date on the model; updated_at is
+                    # the cancellation time since cancelled laybyes are
+                    # read-only afterwards.
+                    "date": lb.updated_at.date(),
+                    "type": "CANCEL",
+                    "type_display": "Cancelled (refund)",
+                    "laybye_id": lb.id,
+                    "laybye_number": lb.laybye_number,
+                    "customer_name": lb.customer_name,
+                    "amount": -(lb.refund_amount or Decimal("0")),
+                }
+            )
+        rows.sort(key=lambda r: (r["date"], r["laybye_number"]), reverse=True)
+
+        def _total(kind):
+            return sum((r["amount"] for r in rows if r["type"] == kind), Decimal("0"))
+
+        return Response(
+            {
+                "results": rows,
+                "totals": {
+                    "deposits": _total("NEW"),
+                    "payments": _total("PAYMENT"),
+                    "refunds": -_total("CANCEL"),
+                    "net": sum((r["amount"] for r in rows), Decimal("0")),
+                },
+            }
+        )
+
+    @action(detail=False, methods=["get"])
+    def stock_on_laybye(self, request):
+        """
+        Stock currently held on laybye: sale lines on ACTIVE laybyes,
+        grouped by stock code. Pass ?detail=1 to include the laybyes each
+        item is on.
+        """
+        lines = LaybyeLine.objects.filter(
+            laybye__status="ACTIVE", transaction_type="SP"
+        ).select_related("laybye")
+        stock_code = request.query_params.get("stock_code")
+        if stock_code:
+            lines = lines.filter(stock_code__icontains=stock_code)
+
+        grouped = {}
+        for line in lines.order_by("stock_code"):
+            key = line.stock_code or f"(manual) {line.description}"
+            g = grouped.setdefault(
+                key,
+                {
+                    "stock_code": line.stock_code,
+                    "description": line.description,
+                    "quantity": Decimal("0"),
+                    "cost_value": Decimal("0"),
+                    "selling_value": Decimal("0"),
+                    "laybyes": [],
+                },
+            )
+            g["quantity"] += line.quantity
+            g["cost_value"] += line.cost_price * line.quantity
+            g["selling_value"] += line.line_total
+            g["laybyes"].append(
+                {
+                    "laybye_id": line.laybye_id,
+                    "laybye_number": line.laybye.laybye_number,
+                    "customer_name": line.laybye.customer_name,
+                    "quantity": line.quantity,
+                    "expiry_date": line.laybye.expiry_date,
+                }
+            )
+
+        results = list(grouped.values())
+        return Response(
+            {
+                "results": results,
+                "totals": {
+                    "items": len(results),
+                    "quantity": sum((r["quantity"] for r in results), Decimal("0")),
+                    "cost_value": sum((r["cost_value"] for r in results), Decimal("0")),
+                    "selling_value": sum(
+                        (r["selling_value"] for r in results), Decimal("0")
+                    ),
+                },
+            }
+        )
 
     @action(detail=False, methods=["post"])
     def check_expired(self, request):
@@ -2771,3 +2931,59 @@ class InvoiceViewSet(
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
         except ValidationError as e:
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+
+class POSSummaryViewSet(ModuleFunctionPermissionMixin, viewsets.ViewSet):
+    """
+    GET /pos/summary/?date=YYYY-MM-DD — document counts and totals for one
+    day (default today) across every POS document type, for the POS
+    dashboard cards. POS models are tenant-level (no shop field), so these
+    counts match what each list page shows.
+    """
+
+    access_module = "pos"
+    permission_classes = [IsAuthenticated]
+
+    def list(self, request):
+        day = request.query_params.get("date") or timezone.localdate().isoformat()
+        zero = Decimal("0.00")
+
+        def count_total(qs, total_field=None):
+            if total_field:
+                agg = qs.aggregate(n=Count("id"), t=Sum(total_field))
+                return agg["n"], agg["t"] or zero
+            return qs.count(), None
+
+        data = {"date": day}
+        specs = {
+            "invoice": (Invoice.objects.filter(invoice_date=day), "total_amount"),
+            "cash_sale": (CashSale.objects.filter(sale_date=day), "total_amount"),
+            "receipt": (
+                ReceiptOnAccount.objects.filter(receipt_date=day),
+                "total_amount",
+            ),
+            "laybye": (Laybye.objects.filter(laybye_date=day), "total_amount"),
+            "quote": (Quotation.objects.filter(quotation_date=day), None),
+            "credit_note": (CreditNote.objects.filter(credit_date=day), None),
+            "cash_return": (CashReturn.objects.filter(return_date=day), None),
+            "payout": (Payout.objects.filter(payout_date=day), None),
+            "cheque_cashing": (
+                CashACheque.objects.filter(transaction_date=day),
+                None,
+            ),
+            "cash_control": (CashControl.objects.filter(control_date=day), None),
+            "job_costing": (JobCard.objects.filter(job_date=day), None),
+            "repair": (Repair.objects.filter(created_at__date=day), None),
+            "transaction_query": (
+                TransactionQuery.objects.filter(query_date=day),
+                None,
+            ),
+        }
+        for key, (qs, total_field) in specs.items():
+            n, t = count_total(qs, total_field)
+            data[f"{key}_count"] = n
+            if total_field:
+                data[f"{key}_total"] = t
+        # Laybyes still open, regardless of date — useful on the dashboard.
+        data["active_laybye_count"] = Laybye.objects.filter(status="ACTIVE").count()
+        return Response(data)

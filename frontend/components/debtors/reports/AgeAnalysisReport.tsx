@@ -6,6 +6,7 @@ import { apiRequest } from '@/lib/api';
 import { ReportActions } from '@/components/reports/ReportActions';
 import { fmtMoney, type CellValue, type ReportColumn, type ReportDocument } from '@/lib/reportExport';
 import { SalesmanSelect, appendSalesmanParams, useSalesmen } from './SalesmanSelect';
+import { toLocalISODate } from '@/lib/localDate';
 
 type Amount = string | number;
 type SortChoice = 'alpha' | 'numeric';
@@ -40,7 +41,7 @@ interface RanWith {
 
 const unwrap = <T,>(res: unknown): T => ((res as { data?: T })?.data ?? res) as T;
 const errorText = apiErrorText;
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => toLocalISODate();
 const fmtDate = (d: string | null | undefined) => (d ? new Date(`${d}T00:00:00`).toLocaleDateString('en-ZA') : '');
 
 const inputCls = 'w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500';

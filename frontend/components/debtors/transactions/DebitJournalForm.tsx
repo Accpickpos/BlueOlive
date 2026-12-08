@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import debtorsApi from '@/lib/debtorsApi';
 import { getApiErrorMessage } from '@/lib/api';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface DebtorOption {
   id: number;
@@ -33,7 +34,7 @@ interface DebitJournalData {
 export default function DebitJournalForm() {
   const [formData, setFormData] = useState<DebitJournalData>({
     debtor_id: 0,
-    transaction_date: new Date().toISOString().split('T')[0],
+    transaction_date: toLocalISODate(),
     amount: '',
     reference: '',
     additional_reference: '',
@@ -101,7 +102,7 @@ export default function DebitJournalForm() {
       setSuccess('Debit Journal posted successfully');
       setFormData({
         debtor_id: 0,
-        transaction_date: new Date().toISOString().split('T')[0],
+        transaction_date: toLocalISODate(),
         amount: '',
         reference: '',
         additional_reference: '',

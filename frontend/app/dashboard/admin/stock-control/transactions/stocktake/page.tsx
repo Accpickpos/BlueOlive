@@ -14,6 +14,7 @@ import {
   Package, Activity, Search
 } from 'lucide-react';
 import Link from 'next/link';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function StocktakePage() {
   const queryClient = useQueryClient();
@@ -22,7 +23,7 @@ export default function StocktakePage() {
   
   // Form state
   const [newTake, setNewTake] = useState({
-    stock_take_date: new Date().toISOString().split('T')[0],
+    stock_take_date: toLocalISODate(),
     description: '',
   });
 

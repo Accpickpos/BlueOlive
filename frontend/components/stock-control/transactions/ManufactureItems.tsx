@@ -7,6 +7,7 @@ import { api } from '@/lib/api';
 import { stockControlApi } from '@/lib/stockControlApi';
 import type { StockTransaction } from '@/lib/types/stockControl';
 import type { MaybeAxiosError } from '@/lib/types/errors';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface ManufactureItemsProps {
   onBack: () => void;
@@ -32,7 +33,7 @@ interface PackBundle {
 export default function ManufactureItems({ onBack }: ManufactureItemsProps) {
   const [selectedBundleCode, setSelectedBundleCode] = useState('');
   const [quantityManufactured, setQuantityManufactured] = useState(1);
-  const [dateOfManufacture, setDateOfManufacture] = useState(new Date().toISOString().split('T')[0]);
+  const [dateOfManufacture, setDateOfManufacture] = useState(toLocalISODate());
   const [warnOutOfStock, setWarnOutOfStock] = useState(true);
   const [selectedBundle, setSelectedBundle] = useState<PackBundle | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
@@ -63,7 +64,7 @@ export default function ManufactureItems({ onBack }: ManufactureItemsProps) {
       alert('Manufacturing completed successfully!');
       setSelectedBundleCode('');
       setQuantityManufactured(1);
-      setDateOfManufacture(new Date().toISOString().split('T')[0]);
+      setDateOfManufacture(toLocalISODate());
       onBack();
     },
     onError: (error: unknown) => {

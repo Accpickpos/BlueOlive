@@ -3,7 +3,6 @@
 import { useState, useEffect } from 'react';
 import { useAuth } from '@/lib/useAuth';
 import { usePOSAPI } from '@/lib/posApi';
-import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -18,17 +17,16 @@ import {
 } from '@/components/ui/table';
 import {
   Plus,
-  ArrowLeft,
   Search,
   Download,
   Eye,
   FileText,
 } from 'lucide-react';
 import { ErrorAlert, SuccessAlert, LoadingOverlay } from '@/components/pos/form-components';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function ReceiptsList() {
   const { user, isLoading: authLoading } = useAuth();
-  const router = useRouter();
   const posAPI = usePOSAPI(user?.tenant?.slug);
 
   const [receipts, setReceipts] = useState<any[]>([]);
@@ -142,7 +140,7 @@ export default function ReceiptsList() {
 
     const element = document.createElement('a');
     element.setAttribute('href', `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`);
-    element.setAttribute('download', `receipts-${new Date().toISOString().split('T')[0]}.csv`);
+    element.setAttribute('download', `receipts-${toLocalISODate()}.csv`);
     element.style.display = 'none';
     document.body.appendChild(element);
     element.click();
@@ -159,14 +157,6 @@ export default function ReceiptsList() {
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => router.push('/dashboard/pos')}
-              className="hover:bg-slate-200"
-            >
-              <ArrowLeft className="h-5 w-5" />
-            </Button>
             <div>
               <h1 className="text-3xl font-bold text-slate-900">Payment Receipts</h1>
               <p className="text-slate-600 mt-1">Manage customer payment records</p>

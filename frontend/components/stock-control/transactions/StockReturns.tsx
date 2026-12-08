@@ -5,6 +5,7 @@ import { ArrowLeft, Plus, Trash2, Save, X } from 'lucide-react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import { stockControlApi } from '@/lib/stockControlApi';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface StockItem {
   stock_code: string;
@@ -30,7 +31,7 @@ interface StockReturnsProps {
 }
 
 export default function StockReturns({ onBack }: StockReturnsProps) {
-  const [documentDate, setDocumentDate] = useState(new Date().toISOString().split('T')[0]);
+  const [documentDate, setDocumentDate] = useState(toLocalISODate());
   const [vatType, setVatType] = useState<'I' | 'E'>('E');
   const [creditNoteNumber, setCreditNoteNumber] = useState('');
   const [supplierId, setSupplierId] = useState<number | ''>('');
@@ -88,7 +89,7 @@ export default function StockReturns({ onBack }: StockReturnsProps) {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['stock-transactions'] });
       // Reset form
-      setDocumentDate(new Date().toISOString().split('T')[0]);
+      setDocumentDate(toLocalISODate());
       setCreditNoteNumber('');
       setSupplierId('');
       setAdditionalReference('');

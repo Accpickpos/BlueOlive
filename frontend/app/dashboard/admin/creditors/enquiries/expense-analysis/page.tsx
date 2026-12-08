@@ -8,11 +8,12 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function ExpenseAnalysisPage() {
   const [dateRange, setDateRange] = useState({
-    from: new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0],
-    to: new Date().toISOString().split('T')[0],
+    from: toLocalISODate(new Date(new Date().getFullYear(), 0, 1)),
+    to: toLocalISODate(),
   });
   const [page, setPage] = useState(1);
 

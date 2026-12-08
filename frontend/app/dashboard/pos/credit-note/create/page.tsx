@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ArrowLeft, Plus, Trash2, AlertCircle } from 'lucide-react';
 import { DebtorPicker, StockItemPicker } from '@/components/pos';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function CreateCreditNotePage() {
   const router = useRouter();
@@ -18,7 +19,7 @@ export default function CreateCreditNotePage() {
   const posAPI = usePOSAPI(user?.tenant?.slug);
 
   const [formData, setFormData] = useState({
-    credit_date: new Date().toISOString().split('T')[0],
+    credit_date: toLocalISODate(),
     customer_name: '',
     debtor_account: '',
     original_sale_number: '',

@@ -16,6 +16,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { AlertCircle, Loader2, Search } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 const TENDER_TYPE_LABELS: Record<string, string> = {
   CHEQUE: 'Cheque',
@@ -30,7 +31,7 @@ const STATUS_CLASSES: Record<string, string> = {
   VARIANCE: 'bg-red-100 text-red-800',
 };
 
-const todayISO = () => new Date().toISOString().split('T')[0];
+const todayISO = () => toLocalISODate();
 
 const groupKey = (row: TenderReconciliationSummaryRow) =>
   `${row.sale_date}|${row.station_number}|${row.tender_type}|${row.reconciliation_status}`;

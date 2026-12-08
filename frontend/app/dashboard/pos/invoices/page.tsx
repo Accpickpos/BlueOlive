@@ -1,7 +1,7 @@
 "use client";
 import { useState, useEffect, useRef } from "react";
 import Link from "next/link";
-import { Plus, FileText, Eye, ArrowLeft, Clock, CheckCircle2, AlertCircle } from "lucide-react";
+import { Plus, FileText, Eye, Clock, CheckCircle2, AlertCircle } from "lucide-react";
 import { useAuth } from "@/lib/useAuth";
 import { usePOSAPI } from "@/lib/posApi";
 import type { MaybeAxiosError } from '@/lib/types/errors';
@@ -237,9 +237,6 @@ export default function InvoicesPage() {
           {/* Header */}
           <header className="inv-header">
             <div className="inv-header-left">
-              <Link href="/dashboard/pos" className="back-btn" aria-label="Back">
-                <ArrowLeft size={16} />
-              </Link>
               <div>
                 <h1 className="inv-title">Invoices</h1>
                 <p className="inv-subtitle">Accounts Receivable</p>

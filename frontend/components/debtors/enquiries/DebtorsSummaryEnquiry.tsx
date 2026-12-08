@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { apiRequest } from '@/lib/api';
 import { ReportActions } from '@/components/reports/ReportActions';
 import { fmtMoney, type ReportDocument } from '@/lib/reportExport';
+import { toLocalISODate } from '@/lib/localDate';
 
 type Tab = 'weekly' | 'monthly' | 'control';
 type Amount = string | number;
@@ -77,10 +78,10 @@ interface SalesmanUser {
   accounts: number;
 }
 
-const today = () => new Date().toISOString().split('T')[0];
+const today = () => toLocalISODate();
 const firstOfMonth = () => {
   const d = new Date();
-  return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().split('T')[0];
+  return toLocalISODate(new Date(d.getFullYear(), d.getMonth(), 1));
 };
 const unwrap = <T,>(res: unknown): T => ((res as { data?: T })?.data ?? res) as T;
 const errorText = (err: unknown, fallback: string) => {

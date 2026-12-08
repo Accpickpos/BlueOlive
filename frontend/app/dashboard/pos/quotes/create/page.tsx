@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/table';
 import { ArrowLeft, AlertCircle, CheckCircle, Plus, Trash2 } from 'lucide-react';
 import { DebtorPicker, StockItemPicker } from '@/components/pos';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function CreateQuotationPage() {
   const router = useRouter();
@@ -32,7 +33,7 @@ export default function CreateQuotationPage() {
     customer_name: '',
     telephone: '',
     delivery_address: '',
-    quote_date: new Date().toISOString().split('T')[0],
+    quote_date: toLocalISODate(),
     expiry_date: '',
   });
 

@@ -1,15 +1,15 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '@/lib/useAuth';
 import { usePOSAPI } from '@/lib/posApi';
-import { useRouter, useParams } from 'next/navigation';
+import { useRouter, useParams, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { ArrowLeft, Loader2, CircleDollarSign, Ban } from 'lucide-react';
+import { ArrowLeft, Loader2, CircleDollarSign, Ban, Pencil } from 'lucide-react';
 import type { MaybeAxiosError } from '@/lib/types/errors';
 import {
   Dialog,
@@ -43,6 +43,11 @@ export default function LaybyeDetail() {
   const [cancelError, setCancelError] = useState<string | null>(null);
 
   const laybyeId = params?.id as string;
+  const searchParams = useSearchParams();
+  const requestedAction = searchParams?.get('action');
+  // Arriving from "Receive Laybye Payment" / "Cancel Laybye" on the laybye
+  // options page opens the matching dialog once the laybye has loaded.
+  const actionHandled = useRef(false);
 
   useEffect(() => {
     if (!user || authLoading) return;
@@ -55,6 +60,18 @@ export default function LaybyeDetail() {
       setError(null);
       const response = await posAPI.getLaybye(laybyeId);
       setLaybye(response);
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const loaded = response as any;
+      if (!actionHandled.current && loaded?.status === 'ACTIVE') {
+        actionHandled.current = true;
+        if (requestedAction === 'payment') {
+          setPaymentError(null);
+          setPaymentAmount(Number(loaded.balance_due || 0).toFixed(2));
+          setPaymentDialogOpen(true);
+        } else if (requestedAction === 'cancel') {
+          setCancelDialogOpen(true);
+        }
+      }
     } catch (err: unknown) {
       console.error('Error loading laybye:', err);
       setError((err as MaybeAxiosError).message || 'Failed to load laybye');
@@ -140,10 +157,10 @@ export default function LaybyeDetail() {
             <p>{error}</p>
             <Button
               variant="link"
-              onClick={() => router.push('/dashboard/pos/laybays')}
+              onClick={() => router.push('/dashboard/pos/laybyes/listing')}
               className="text-red-700 p-0 h-auto mt-2"
             >
-              Back to Laybays
+              Back to Laybyes
             </Button>
           </div>
         </div>
@@ -157,8 +174,8 @@ export default function LaybyeDetail() {
         <div className="max-w-4xl mx-auto">
           <div className="text-center py-12">
             <p className="text-slate-500">Laybye not found</p>
-            <Button variant="link" onClick={() => router.push('/dashboard/pos/laybays')} className="mt-2">
-              Back to Laybays
+            <Button variant="link" onClick={() => router.push('/dashboard/pos/laybyes/listing')} className="mt-2">
+              Back to Laybyes
             </Button>
           </div>
         </div>
@@ -177,7 +194,7 @@ export default function LaybyeDetail() {
         {/* Header */}
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-4">
-            <Link href="/dashboard/pos/laybays">
+            <Link href="/dashboard/pos/laybyes/listing">
               <Button variant="ghost" size="icon">
                 <ArrowLeft className="h-5 w-5" />
               </Button>
@@ -195,6 +212,14 @@ export default function LaybyeDetail() {
                 <CircleDollarSign className="h-4 w-4 mr-2" />
                 Record Payment
               </Button>
+            )}
+            {isOpen && (
+              <Link href={`/dashboard/pos/laybyes/${laybyeId}/edit`}>
+                <Button variant="outline" size="sm">
+                  <Pencil className="h-4 w-4 mr-2" />
+                  Modify
+                </Button>
+              </Link>
             )}
             {canCancel && (
               <Button variant="outline" size="sm" onClick={() => setCancelDialogOpen(true)}>

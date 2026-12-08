@@ -52,6 +52,17 @@ const nextConfig: NextConfig = {
   // Disable x-powered-by header
   poweredByHeader: false,
   
+  // Laybye pages moved from the misspelt /laybays to /laybyes.
+  async redirects() {
+    return [
+      {
+        source: '/dashboard/pos/laybays/:path*',
+        destination: '/dashboard/pos/laybyes/:path*',
+        permanent: true,
+      },
+    ];
+  },
+
   // Generate ETags for better caching
   generateEtags: true,
 };

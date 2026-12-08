@@ -4,6 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Truck, Check, AlertTriangle, FileText } from 'lucide-react';
 import { purchaseOrdersApi } from '@/lib/purchaseOrdersApi';
 import { getApiErrorMessage } from '@/lib/api';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface GoodsReceivedFormProps {
   orderId?: number;
@@ -14,8 +15,8 @@ interface GoodsReceivedFormProps {
 export function GoodsReceivedForm({ orderId, onComplete, onCancel }: GoodsReceivedFormProps) {
   const [order, setOrder] = useState<any>(null);
   const [formData, setFormData] = useState({
-    receipt_date: new Date().toISOString().split('T')[0],
-    invoice_date: new Date().toISOString().split('T')[0],
+    receipt_date: toLocalISODate(),
+    invoice_date: toLocalISODate(),
     invoice_number: '',
     additional_reference: '',
   });

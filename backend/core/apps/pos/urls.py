@@ -27,6 +27,7 @@ router.register(
 )
 router.register(r"invoices", views.InvoiceViewSet, basename="invoice")
 router.register(r"tenders", views.TenderViewSet, basename="tender")
+router.register(r"summary", views.POSSummaryViewSet, basename="pos-summary")
 
 app_name = "point_of_sale"
 

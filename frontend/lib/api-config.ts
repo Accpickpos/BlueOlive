@@ -343,6 +343,7 @@ export const ENDPOINTS = {
     TRANSACTION_QUERIES: `${API_V1_BASE}/pos/transaction-queries/`,
     INVOICES: `${API_V1_BASE}/pos/invoices/`,
     TENDERS: `${API_V1_BASE}/pos/tenders/`,
+    SUMMARY: `${API_V1_BASE}/pos/summary/`,
   },
 
   // ===== GAS (LPG cylinder deposit tracking) =====

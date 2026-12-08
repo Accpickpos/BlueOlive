@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function JournalEntryForm() {
   const router = useRouter();
@@ -17,7 +18,7 @@ export default function JournalEntryForm() {
 
   const [formData, setFormData] = useState({
     supplier_id: 0,
-    entry_date: new Date().toISOString().split('T')[0],
+    entry_date: toLocalISODate(),
     entry_type: 'DEBIT',
     description: '',
     amount: 0,

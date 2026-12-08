@@ -8,6 +8,7 @@
  */
 import { api } from './api';
 import { getShopForPrint, getTenantForPrint, openPrintWindow } from './printUtils';
+import { toLocalISODate } from '@/lib/localDate';
 
 export type CellValue = string | number | null | undefined;
 
@@ -130,7 +131,7 @@ export function downloadReportCSV(doc: ReportDocument): void {
   const url = window.URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${doc.fileName}-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = `${doc.fileName}-${toLocalISODate()}.csv`;
   document.body.appendChild(a);
   a.click();
   a.remove();

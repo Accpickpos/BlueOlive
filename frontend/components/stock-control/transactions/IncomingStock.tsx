@@ -5,6 +5,7 @@ import { ArrowLeft, Plus, Trash2, Save, X, Search, PackageCheck, ChevronDown } f
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { api } from '@/lib/api';
 import type { MaybeAxiosError } from '@/lib/types/errors';
+import { toLocalISODate } from '@/lib/localDate';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -86,7 +87,7 @@ const selectCls =
 
 export default function IncomingStock({ onBack }: IncomingStockProps) {
   // Header form
-  const [invoiceDate, setInvoiceDate] = useState(new Date().toISOString().split('T')[0]);
+  const [invoiceDate, setInvoiceDate] = useState(toLocalISODate());
   const [vatType, setVatType] = useState<'I' | 'E'>('E');
   const [invoiceNumber, setInvoiceNumber] = useState('');
   const [supplierId, setSupplierId] = useState<number | ''>('');
@@ -324,7 +325,7 @@ export default function IncomingStock({ onBack }: IncomingStockProps) {
       }
 
       // Reset form
-      setInvoiceDate(new Date().toISOString().split('T')[0]);
+      setInvoiceDate(toLocalISODate());
       setInvoiceNumber('');
       setSupplierId('');
       setAdditionalReference('');

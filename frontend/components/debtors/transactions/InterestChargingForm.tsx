@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import debtorsApi from '@/lib/debtorsApi';
 import { getApiErrorMessage } from '@/lib/api';
 import type { AgeAnalysis } from '@/lib/types/debtors';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface DebtorOption {
   id: number;
@@ -30,7 +31,7 @@ export default function InterestChargingForm() {
   const [rate, setRate] = useState('1.0');
   const [startPeriod, setStartPeriod] = useState(2);
   const [chargeCreditBalances, setChargeCreditBalances] = useState(false);
-  const [calculationDate, setCalculationDate] = useState(new Date().toISOString().split('T')[0]);
+  const [calculationDate, setCalculationDate] = useState(toLocalISODate());
 
   const [debtors, setDebtors] = useState<DebtorOption[]>([]);
   const [loadingDebtors, setLoadingDebtors] = useState(true);

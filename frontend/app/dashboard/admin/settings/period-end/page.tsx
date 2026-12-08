@@ -8,12 +8,13 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, Loader2, AlertTriangle, ChevronDown, ChevronUp, Download, FileText } from 'lucide-react';
 import Link from 'next/link';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function PeriodEndPage() {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [expandedReportId, setExpandedReportId] = useState<number | null>(null);
-  const [previewDate, setPreviewDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [previewDate, setPreviewDate] = useState(() => toLocalISODate());
   const [previewText, setPreviewText] = useState<string | null>(null);
 
   const previewMutation = useMutation({

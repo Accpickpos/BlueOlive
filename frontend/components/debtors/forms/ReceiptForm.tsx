@@ -6,6 +6,7 @@ import debtorsApi from '@/lib/debtorsApi';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader, AlertCircle, CheckCircle } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface ReceiptFormProps {
   onSuccess?: () => void;
@@ -16,7 +17,7 @@ export default function ReceiptForm({ onSuccess }: ReceiptFormProps) {
     debtor_id: '',
     amount: '',
     reference_number: '',
-    transaction_date: new Date().toISOString().split('T')[0],
+    transaction_date: toLocalISODate(),
   });
 
   const [error, setError] = useState<string | null>(null);
@@ -40,7 +41,7 @@ export default function ReceiptForm({ onSuccess }: ReceiptFormProps) {
         debtor_id: '',
         amount: '',
         reference_number: '',
-        transaction_date: new Date().toISOString().split('T')[0],
+        transaction_date: toLocalISODate(),
       });
       setTimeout(() => {
         setSuccess(false);

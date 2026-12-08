@@ -7,6 +7,7 @@ import { ReportActions } from '@/components/reports/ReportActions';
 import { apiRequest } from '@/lib/api';
 import { apiErrorText } from '@/lib/utils/apiErrorHandler';
 import { fmtMoney, type ReportColumn, type ReportDocument } from '@/lib/reportExport';
+import { toLocalISODate } from '@/lib/localDate';
 
 type Amount = string | number;
 type ReportChoice = 'balances' | 'transactions';
@@ -82,10 +83,7 @@ const yesNo = (v: boolean) => (v ? 'Yes' : 'No');
 const fmtDate = (d: string | null | undefined) =>
   d ? new Date(`${d}T00:00:00`).toLocaleDateString('en-ZA') : '';
 /** Local calendar date as YYYY-MM-DD. */
-const today = () => {
-  const d = new Date();
-  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-};
+const today = () => toLocalISODate();
 const alignCls = (c: ReportColumn) => (c.align === 'right' ? 'text-right' : 'text-left');
 
 /** Columns follow the options the report was generated with, not the current selections. */

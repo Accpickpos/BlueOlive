@@ -15,6 +15,7 @@ import { settingsApi, type ExpenseCategory } from '@/lib/settingsApi';
 import { getApiErrorMessage } from '@/lib/api';
 import { CreditorPicker } from '@/components/creditors';
 import { StockItemPicker } from '@/components/pos';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface PurchaseOrderWizardProps {
   onComplete: () => void;
@@ -63,7 +64,7 @@ export function PurchaseOrderWizard({ onComplete, onCancel }: PurchaseOrderWizar
     order_type: 'COST',
     extract_stock_items: false,
     layout_option: 'MONTH_TO_DATE_SALES',
-    order_date: new Date().toISOString().split('T')[0],
+    order_date: toLocalISODate(),
     delivery_date: '',
     supplier_id: 0,
   });

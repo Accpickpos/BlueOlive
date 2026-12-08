@@ -19,8 +19,9 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { ArrowLeft, Loader2, Plus, Trash2, CheckCircle2, AlertCircle } from 'lucide-react';
 import Link from 'next/link';
+import { toLocalISODate } from '@/lib/localDate';
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = () => toLocalISODate();
 
 function emptyLine(batchno: number): GLBatchCreateData {
   return {

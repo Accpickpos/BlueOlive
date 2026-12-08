@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader, Trash2, Plus } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface RFCItem {
   id?: number;
@@ -34,7 +35,7 @@ export default function RFCForm() {
 
   const [formData, setFormData] = useState<RFCData>({
     supplier_id: 0,
-    rfc_date: new Date().toISOString().split('T')[0],
+    rfc_date: toLocalISODate(),
     items: [{ stock_code: '', description: '', quantity: 0, unit_value: 0, return_reason: '' }],
     status: 'pending',
   });

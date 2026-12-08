@@ -37,6 +37,7 @@ import {
   Filter,
   RotateCcw,
 } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface ReportFilters {
   reportType: string;
@@ -167,7 +168,7 @@ export default function DebtorsReportsPage() {
       link.href = url;
       link.setAttribute(
         'download',
-        `debtor_report_${selectedReport}_${new Date().toISOString().split('T')[0]}.${format}`
+        `debtor_report_${selectedReport}_${toLocalISODate()}.${format}`
       );
       document.body.appendChild(link);
       link.click();

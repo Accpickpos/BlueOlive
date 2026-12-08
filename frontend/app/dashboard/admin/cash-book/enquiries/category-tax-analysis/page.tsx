@@ -4,6 +4,7 @@ import { useState, useEffect } from 'react';
 import { AlertCircle } from 'lucide-react';
 import cashBookApi from '@/lib/cashBookApi';
 import { BalanceCard, CategoryBadge } from '@/components/cash-book';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface CategoryRow {
   category_id: number;
@@ -20,9 +21,8 @@ interface CategoryRow {
 // totals against the VAT return for the same period.
 export default function CategoryTaxAnalysisPage() {
   const today = new Date();
-  const firstOfMonth = new Date(today.getFullYear(), today.getMonth(), 1)
-    .toISOString().split('T')[0];
-  const todayStr = today.toISOString().split('T')[0];
+  const firstOfMonth = toLocalISODate(new Date(today.getFullYear(), today.getMonth(), 1));
+  const todayStr = toLocalISODate(today);
 
   const [dateFrom, setDateFrom] = useState(firstOfMonth);
   const [dateTo, setDateTo] = useState(todayStr);

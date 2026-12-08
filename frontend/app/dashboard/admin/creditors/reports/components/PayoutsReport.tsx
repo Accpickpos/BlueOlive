@@ -5,12 +5,13 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, Printer } from 'lucide-react';
 import { API_BASE_URL } from '@/lib/api-config';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function PayoutsReport({ onBack }: { onBack: () => void }) {
   const [reportData, setReportData] = useState<any>(null);
   const [loading, setLoading] = useState(false);
-  const [startDate, setStartDate] = useState(new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState(toLocalISODate(new Date(new Date().getFullYear(), 0, 1)));
+  const [endDate, setEndDate] = useState(toLocalISODate());
 
   const handleGenerate = async () => {
     setLoading(true);

@@ -10,6 +10,7 @@ import {
   AlertCircle,
   Clock,
 } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface CashControlSummary {
   control_date: string;
@@ -36,7 +37,7 @@ interface HourlyAnalysis {
 export default function CashControlPage() {
   const { user, isLoading: authLoading } = useAuth();
   const posAPI = usePOSAPI(user?.tenant?.slug);
-  const [controlDate, setControlDate] = useState(new Date().toISOString().split('T')[0]);
+  const [controlDate, setControlDate] = useState(toLocalISODate());
   const [summary, setSummary] = useState<CashControlSummary | null>(null);
   const [hourly, setHourly] = useState<HourlyAnalysis | null>(null);
   const [loading, setLoading] = useState(true);

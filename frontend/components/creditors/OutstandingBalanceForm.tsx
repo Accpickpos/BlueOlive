@@ -8,6 +8,7 @@ import {
   OutstandingBalanceCaptureData,
   useCreditorsAPI 
 } from '@/lib/creditorsApi';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface OutstandingBalanceFormProps {
   suppliers: Supplier[];
@@ -36,8 +37,8 @@ export default function OutstandingBalanceForm({
   const [formData, setFormData] = useState<OutstandingBalanceCaptureData>({
     creditor: balance?.creditor || defaultSupplier?.id || 0,
     supplier_account_number: balance?.supplier_account_number || defaultSupplier?.supplier_number || '',
-    capture_date: balance?.capture_date || new Date().toISOString().split('T')[0],
-    as_at_date: balance?.as_at_date || new Date().toISOString().split('T')[0],
+    capture_date: balance?.capture_date || toLocalISODate(),
+    as_at_date: balance?.as_at_date || toLocalISODate(),
     balance: balance?.balance || 0,
     balance_current: balance?.balance_current || 0,
     balance_30_days: balance?.balance_30_days || 0,

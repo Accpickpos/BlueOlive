@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function StockReturnForm() {
   const router = useRouter();
@@ -17,7 +18,7 @@ export default function StockReturnForm() {
 
   const [formData, setFormData] = useState({
     supplier_id: 0,
-    return_date: new Date().toISOString().split('T')[0],
+    return_date: toLocalISODate(),
     return_reason: '',
     items: [
       {
