@@ -40,6 +40,8 @@ export interface SearchComboboxProps<T> {
   disabled?: boolean;
   /** Extra content rendered below the input, above any dropdown — e.g. a "Recent items" panel shown when the query is empty. */
   emptyQuerySlot?: ReactNode;
+  /** Called when the user clears the input (X button or deleting all text after a selection). */
+  onClear?: () => void;
 }
 
 /**
@@ -62,6 +64,7 @@ export function SearchCombobox<T>({
   label,
   disabled = false,
   emptyQuerySlot,
+  onClear,
 }: SearchComboboxProps<T>) {
   const [query, setQuery] = useState('');
   const [selectedLabel, setSelectedLabel] = useState('');
@@ -269,6 +272,7 @@ export function SearchCombobox<T>({
           type="text"
           value={query || selectedLabel}
           onChange={(e) => {
+            if (selectedLabel && onClear) onClear();
             setQuery(e.target.value);
             setSelectedLabel('');
             setIsOpen(true);
@@ -290,6 +294,7 @@ export function SearchCombobox<T>({
               setQuery('');
               setSelectedLabel('');
               setIsOpen(false);
+              onClear?.();
             }}
             className="absolute right-3 top-1/2 -translate-y-1/2"
           >

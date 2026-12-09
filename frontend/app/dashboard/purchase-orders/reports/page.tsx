@@ -15,6 +15,7 @@ import Link from 'next/link';
 import purchaseOrdersApi from '@/lib/purchaseOrdersApi';
 import { getApiErrorMessage } from '@/lib/api';
 import { OrderStatusBadge } from '@/components/purchase-orders/common/OrderStatusBadge';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface ReportTemplate {
   id: string;
@@ -65,9 +66,9 @@ const REPORTS: ReportTemplate[] = [
 export default function ReportsPage() {
   const [selectedReport, setSelectedReport] = useState<string | null>(null);
   const [dateFrom, setDateFrom] = useState(
-    () => new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0]
+    () => toLocalISODate(new Date(Date.now() - 30 * 24 * 60 * 60 * 1000))
   );
-  const [dateTo, setDateTo] = useState(() => new Date().toISOString().split('T')[0]);
+  const [dateTo, setDateTo] = useState(() => toLocalISODate());
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [rows, setRows] = useState<any[]>([]);

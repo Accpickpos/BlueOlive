@@ -1,6 +1,7 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import {
@@ -10,79 +11,69 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import { ArrowLeft, Download, ArrowUpDown } from 'lucide-react';
-import { API_BASE_URL } from '@/lib/api-config';
+import { ArrowLeft, Printer, Loader2, AlertCircle, Package, Receipt } from 'lucide-react';
+import { apiRequest } from '@/lib/api';
+
+type Num = number | string;
+type PurchaseType = 'stock' | 'all';
+type SortBy = 'supplier_number' | 'name' | 'total_purchases';
+
+interface PurchaseRow {
+  creditor_id: number;
+  supplier_number: string;
+  supplier_name: string;
+  total_purchases: Num;
+  months: Num[];
+}
 
 interface PurchaseData {
   year: number;
-  sorted_by: string;
-  purchases: Array<{
-    supplier_number: number;
-    supplier_name: string;
-    net_purchases: number;
-    vat: number;
-    total_purchases: number;
-  }>;
-  summary: {
-    net_purchases: number;
-    vat: number;
-    total_purchases: number;
-  };
+  purchase_type: PurchaseType;
+  purchase_type_label: string;
+  sorted_by: SortBy;
+  month_names: string[];
+  purchases: PurchaseRow[];
+  summary: { total_purchases: Num; months: Num[] };
   supplier_count: number;
 }
 
+const SHORT_MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const SORT_LABELS: Record<SortBy, string> = {
+  supplier_number: 'Supplier Number',
+  name: 'Supplier Name',
+  total_purchases: 'Total Purchases (High to Low)',
+};
+
+const money = new Intl.NumberFormat('en-ZA', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const currency = new Intl.NumberFormat('en-ZA', { style: 'currency', currency: 'ZAR' });
+const fmt = (v: Num) => money.format(Number(v));
+const fmtCell = (v: Num) => (Number(v) ? money.format(Number(v)) : '');
+
+function errorMessage(err: unknown, fallback: string) {
+  const e = err as { response?: { data?: { detail?: string } }; message?: string };
+  return e?.response?.data?.detail || e?.message || fallback;
+}
+
 export default function PurchaseHistory({ onBack }: { onBack: () => void }) {
-  const [year, setYear] = useState(new Date().getFullYear());
-  const [sortBy, setSortBy] = useState('supplier_number');
-  const [purchaseData, setPurchaseData] = useState<PurchaseData | null>(null);
-  const [loading, setLoading] = useState(false);
-
   const currentYear = new Date().getFullYear();
-  const years = Array.from({ length: 5 }, (_, i) => currentYear - 2 + i);
+  const years = Array.from({ length: 6 }, (_, i) => currentYear - i);
 
-  const handleSearch = async () => {
-    setLoading(true);
-    try {
-      const response = await fetch(
-        `${API_BASE_URL}/api/creditors/enquiries/purchase_history/?year=${year}&sort_by=${sortBy}`,
-        {
-          credentials: 'include',
-        }
-      );
+  const [purchaseType, setPurchaseType] = useState<PurchaseType>('stock');
+  const [year, setYear] = useState(currentYear);
+  const [sortBy, setSortBy] = useState<SortBy>('supplier_number');
 
-      if (response.ok) {
-        const data = await response.json();
-        setPurchaseData(data);
-      }
-    } catch (err) {
-      console.error('Error fetching purchase history:', err);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const formatCurrency = (value: number) => {
-    return new Intl.NumberFormat('en-ZA', {
-      style: 'currency',
-      currency: 'ZAR',
-    }).format(value);
-  };
-
-  const toggleSort = () => {
-    const newSort = sortBy === 'supplier_number' ? 'total_purchases' : 'supplier_number';
-    setSortBy(newSort);
-  };
-
-  useEffect(() => {
-    // Auto-fetch when year or sort changes
-    if (purchaseData) {
-      handleSearch();
-    }
-  }, [year, sortBy]);
+  const { data, isLoading, isFetching, error } = useQuery<PurchaseData>({
+    queryKey: ['creditors-purchase-history', purchaseType, year, sortBy],
+    queryFn: async () =>
+      (
+        await apiRequest(
+          `/api/creditors/enquiries/purchase_history/?purchase_type=${purchaseType}&year=${year}&sort_by=${sortBy}`
+        )
+      ).data,
+  });
 
   return (
     <div className="p-6 space-y-6">
-      {/* Header */}
       <div className="flex items-center gap-4">
         <Button variant="outline" onClick={onBack}>
           <ArrowLeft className="w-4 h-4 mr-2" />
@@ -90,26 +81,51 @@ export default function PurchaseHistory({ onBack }: { onBack: () => void }) {
         </Button>
         <div>
           <h1 className="text-3xl font-bold">Purchase History</h1>
-          <p className="text-gray-600">Net stock purchases analysis by supplier</p>
+          <p className="text-gray-600">Purchases per supplier, total and January to December</p>
         </div>
       </div>
 
-      {/* Search Criteria */}
       <Card>
         <CardHeader>
-          <CardTitle>Purchase History Criteria</CardTitle>
+          <CardTitle>Options</CardTitle>
         </CardHeader>
-        <CardContent className="space-y-4">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        <CardContent>
+          <div className="flex flex-wrap gap-6 items-end">
             <div>
-              <label className="text-sm font-medium block mb-2">Year</label>
-              <Select value={year.toString()} onValueChange={(val: string) => setYear(parseInt(val))}>
+              <p className="text-sm font-medium mb-2">Extract</p>
+              <div className="inline-flex rounded-md border overflow-hidden">
+                {(
+                  [
+                    { value: 'stock', label: 'Stock Items (net, excl VAT)', icon: Package },
+                    { value: 'all', label: 'All Purchases (incl VAT)', icon: Receipt },
+                  ] as const
+                ).map((o) => (
+                  <button
+                    key={o.value}
+                    type="button"
+                    onClick={() => setPurchaseType(o.value)}
+                    className={`flex items-center px-3 py-2 text-sm border-r last:border-r-0 transition-colors ${
+                      purchaseType === o.value
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-white text-gray-700 hover:bg-gray-50'
+                    }`}
+                  >
+                    <o.icon className="w-4 h-4 mr-2" />
+                    {o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="w-32">
+              <p className="text-sm font-medium mb-2">Year</p>
+              <Select value={String(year)} onValueChange={(v) => setYear(Number(v))}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {years.map((y) => (
-                    <SelectItem key={y} value={y.toString()}>
+                    <SelectItem key={y} value={String(y)}>
                       {y}
                     </SelectItem>
                   ))}
@@ -117,220 +133,172 @@ export default function PurchaseHistory({ onBack }: { onBack: () => void }) {
               </Select>
             </div>
 
-            <div>
-              <label className="text-sm font-medium block mb-2">Sort By</label>
-              <Select value={sortBy} onValueChange={setSortBy}>
+            <div className="w-60">
+              <p className="text-sm font-medium mb-2">Sort By</p>
+              <Select value={sortBy} onValueChange={(v) => setSortBy(v as SortBy)}>
                 <SelectTrigger>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="supplier_number">Supplier Number</SelectItem>
-                  <SelectItem value="total_purchases">Total Purchases</SelectItem>
+                  {(Object.keys(SORT_LABELS) as SortBy[]).map((k) => (
+                    <SelectItem key={k} value={k}>
+                      {SORT_LABELS[k]}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
 
-            <div className="flex flex-col justify-end gap-2">
-              <Button onClick={handleSearch} disabled={loading}>
-                {loading ? 'Loading...' : 'Search'}
-              </Button>
-            </div>
+            <Button variant="outline" disabled={!data} onClick={() => data && printPurchaseHistory(data)}>
+              <Printer className="w-4 h-4 mr-2" />
+              Print
+            </Button>
+            {isFetching && !isLoading && <Loader2 className="w-4 h-4 animate-spin text-gray-400 mb-3" />}
           </div>
+          <p className="text-xs text-gray-500 mt-4">
+            {purchaseType === 'stock'
+              ? 'Stock items: goods received (excl VAT) less stock returned on credit notes.'
+              : 'All purchases: goods received and expense invoices (incl VAT) less credit notes.'}
+          </p>
         </CardContent>
       </Card>
 
-      {/* Results */}
-      {purchaseData && (
+      {error && (
+        <div className="bg-red-50 border border-red-200 rounded-lg p-4 flex gap-3">
+          <AlertCircle className="w-5 h-5 text-red-600 flex-shrink-0 mt-0.5" />
+          <p className="text-red-800">{errorMessage(error, 'Failed to load purchase history')}</p>
+        </div>
+      )}
+
+      {isLoading && (
+        <div className="flex items-center justify-center py-12 text-gray-600">
+          <Loader2 className="w-5 h-5 mr-2 animate-spin" /> Loading purchase history...
+        </div>
+      )}
+
+      {data && !isLoading && (
         <>
-          {/* Summary Cards */}
-          <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Card>
               <CardContent className="pt-6">
-                <p className="text-sm text-gray-600">Total Suppliers</p>
-                <p className="text-3xl font-bold text-blue-700">{purchaseData.supplier_count}</p>
+                <p className="text-sm text-gray-600">Suppliers</p>
+                <p className="text-3xl font-bold">{data.supplier_count}</p>
               </CardContent>
             </Card>
             <Card>
               <CardContent className="pt-6">
-                <p className="text-sm text-gray-600">Net Purchases</p>
-                <p className="text-2xl font-bold text-green-700">
-                  {formatCurrency(purchaseData.summary.net_purchases)}
-                </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="pt-6">
-                <p className="text-sm text-gray-600">Total VAT</p>
-                <p className="text-2xl font-bold text-orange-700">
-                  {formatCurrency(purchaseData.summary.vat)}
-                </p>
-              </CardContent>
-            </Card>
-            <Card className="border-2 border-purple-300 bg-purple-50">
-              <CardContent className="pt-6">
-                <p className="text-sm text-gray-600">Total Purchases</p>
-                <p className="text-2xl font-bold text-purple-700">
-                  {formatCurrency(purchaseData.summary.total_purchases)}
+                <p className="text-sm text-gray-600">Total Purchases {data.year}</p>
+                <p className="text-3xl font-bold tabular-nums">
+                  {currency.format(Number(data.summary.total_purchases))}
                 </p>
               </CardContent>
             </Card>
           </div>
 
-          {/* Purchase Listing */}
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0">
-              <div>
-                <CardTitle>Purchase History - {purchaseData.year}</CardTitle>
-                <p className="text-sm text-gray-600 mt-1">
-                  Sorted by:{' '}
-                  {sortBy === 'supplier_number'
-                    ? 'Supplier Number (A-Z)'
-                    : 'Total Purchases (High to Low)'}
-                </p>
-              </div>
-              <div className="flex gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={toggleSort}
-                  title="Toggle sort order"
-                >
-                  <ArrowUpDown className="w-4 h-4 mr-2" />
-                  Toggle Sort
-                </Button>
-                <Button variant="outline" size="sm">
-                  <Download className="w-4 h-4 mr-2" />
-                  Print
-                </Button>
-              </div>
+            <CardHeader>
+              <CardTitle>
+                {data.purchase_type_label} — {data.year}
+              </CardTitle>
+              <p className="text-sm text-gray-600">Sorted by {SORT_LABELS[data.sorted_by]}</p>
             </CardHeader>
             <CardContent>
-              {purchaseData.purchases.length > 0 ? (
+              {data.purchases.length > 0 ? (
                 <div className="overflow-x-auto">
-                  <table className="w-full text-sm">
+                  <table className="w-full text-xs">
                     <thead>
-                      <tr className="border-b bg-gray-50">
-                        <th className="text-left py-3 px-4 font-semibold">Supplier #</th>
-                        <th className="text-left py-3 px-4 font-semibold">Supplier Name</th>
-                        <th className="text-right py-3 px-4 font-semibold">Net Purchases</th>
-                        <th className="text-right py-3 px-4 font-semibold">VAT</th>
-                        <th className="text-right py-3 px-4 font-semibold">Total Purchases</th>
-                        <th className="text-right py-3 px-4 font-semibold">% of Total</th>
+                      <tr className="border-b bg-gray-50 text-gray-600">
+                        <th className="text-left py-2 px-2 font-semibold">Acc No</th>
+                        <th className="text-left py-2 px-2 font-semibold min-w-[10rem]">Supplier</th>
+                        <th className="text-right py-2 px-2 font-semibold text-gray-900">Total Purch</th>
+                        {SHORT_MONTHS.map((m) => (
+                          <th key={m} className="text-right py-2 px-2 font-semibold">
+                            {m}
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {purchaseData.purchases.map((purchase, idx) => {
-                        const percentage =
-                          purchaseData.summary.total_purchases > 0
-                            ? (
-                                (purchase.total_purchases /
-                                  purchaseData.summary.total_purchases) *
-                                100
-                              ).toFixed(2)
-                            : '0.00';
-
-                        return (
-                          <tr key={idx} className="border-b hover:bg-gray-50">
-                            <td className="py-2 px-4 font-medium">{purchase.supplier_number}</td>
-                            <td className="py-2 px-4">{purchase.supplier_name}</td>
-                            <td className="text-right py-2 px-4">
-                              {formatCurrency(purchase.net_purchases)}
+                      {data.purchases.map((p) => (
+                        <tr key={p.creditor_id} className="border-b hover:bg-gray-50">
+                          <td className="py-2 px-2 font-medium">{p.supplier_number}</td>
+                          <td className="py-2 px-2">{p.supplier_name}</td>
+                          <td className="py-2 px-2 text-right tabular-nums font-semibold">
+                            {fmt(p.total_purchases)}
+                          </td>
+                          {p.months.map((m, i) => (
+                            <td
+                              key={i}
+                              className={`py-2 px-2 text-right tabular-nums ${Number(m) < 0 ? 'text-red-600' : ''}`}
+                            >
+                              {fmtCell(m)}
                             </td>
-                            <td className="text-right py-2 px-4">
-                              {formatCurrency(purchase.vat)}
-                            </td>
-                            <td className="text-right py-2 px-4 font-bold">
-                              {formatCurrency(purchase.total_purchases)}
-                            </td>
-                            <td className="text-right py-2 px-4">
-                              <span className="bg-blue-100 text-blue-800 px-2 py-1 rounded text-xs font-semibold">
-                                {percentage}%
-                              </span>
-                            </td>
-                          </tr>
-                        );
-                      })}
+                          ))}
+                        </tr>
+                      ))}
                     </tbody>
                     <tfoot>
                       <tr className="border-t-2 bg-gray-100 font-bold">
-                        <td colSpan={2} className="py-3 px-4">
-                          TOTALS
+                        <td colSpan={2} className="py-2 px-2">
+                          Totals
                         </td>
-                        <td className="text-right py-3 px-4">
-                          {formatCurrency(purchaseData.summary.net_purchases)}
-                        </td>
-                        <td className="text-right py-3 px-4">
-                          {formatCurrency(purchaseData.summary.vat)}
-                        </td>
-                        <td className="text-right py-3 px-4">
-                          {formatCurrency(purchaseData.summary.total_purchases)}
-                        </td>
-                        <td className="text-right py-3 px-4">100%</td>
+                        <td className="py-2 px-2 text-right tabular-nums">{fmt(data.summary.total_purchases)}</td>
+                        {data.summary.months.map((m, i) => (
+                          <td key={i} className="py-2 px-2 text-right tabular-nums">
+                            {fmt(m)}
+                          </td>
+                        ))}
                       </tr>
                     </tfoot>
                   </table>
                 </div>
               ) : (
-                <p className="text-gray-500 text-center py-8">No purchase history found</p>
+                <p className="text-gray-500 text-center py-8">No purchases found for {data.year}</p>
               )}
             </CardContent>
           </Card>
-
-          {/* Top Suppliers */}
-          {purchaseData.purchases.length > 0 && (
-            <Card>
-              <CardHeader>
-                <CardTitle>Top 10 Suppliers by Purchase Amount</CardTitle>
-              </CardHeader>
-              <CardContent>
-                <div className="space-y-4">
-                  {purchaseData.purchases.slice(0, 10).map((purchase, idx) => {
-                    const percentage =
-                      purchaseData.summary.total_purchases > 0
-                        ? (
-                            (purchase.total_purchases /
-                              purchaseData.summary.total_purchases) *
-                            100
-                          ).toFixed(1)
-                        : '0.0';
-
-                    return (
-                      <div key={idx}>
-                        <div className="flex justify-between mb-1">
-                          <p className="text-sm font-medium">
-                            {idx + 1}. {purchase.supplier_name}
-                          </p>
-                          <div className="flex gap-4">
-                            <p className="text-sm font-bold">
-                              {formatCurrency(purchase.total_purchases)}
-                            </p>
-                            <p className="text-sm text-gray-600">{percentage}%</p>
-                          </div>
-                        </div>
-                        <div className="w-full bg-gray-200 rounded-full h-6 overflow-hidden">
-                          <div
-                            className="bg-gradient-to-r from-green-500 to-green-600 h-full flex items-center justify-end pr-2 text-white text-xs font-semibold"
-                            style={{
-                              width: `${Math.max(
-                                (purchase.total_purchases /
-                                  purchaseData.purchases[0].total_purchases) *
-                                  100,
-                                5
-                              )}%`,
-                            }}
-                          >
-                            {parseFloat(percentage) > 5 && `${percentage}%`}
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </CardContent>
-            </Card>
-          )}
         </>
       )}
     </div>
   );
+}
+
+function escapeHtml(value: unknown) {
+  return String(value ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string
+  );
+}
+
+function printPurchaseHistory(data: PurchaseData) {
+  const w = window.open('', '_blank', 'width=1200,height=800');
+  if (!w) return;
+  const head = SHORT_MONTHS.map((m) => `<th class="r">${m}</th>`).join('');
+  const rows = data.purchases
+    .map(
+      (p) => `<tr><td>${escapeHtml(p.supplier_number)}</td><td>${escapeHtml(p.supplier_name)}</td>
+        <td class="r"><strong>${fmt(p.total_purchases)}</strong></td>
+        ${p.months.map((m) => `<td class="r">${fmtCell(m)}</td>`).join('')}</tr>`
+    )
+    .join('');
+  w.document.write(`<!doctype html><html><head><title>Purchase History ${data.year}</title>
+    <style>
+      @page{size:landscape}
+      body{font-family:Arial,sans-serif;font-size:10px;margin:16px;color:#111}
+      h1{font-size:16px;margin:0 0 4px} .muted{color:#555;margin-bottom:10px}
+      table{width:100%;border-collapse:collapse}
+      th,td{padding:3px 4px;border-bottom:1px solid #ddd;text-align:left;white-space:nowrap}
+      th{border-bottom:2px solid #111} .r{text-align:right}
+      tfoot td{font-weight:bold;border-top:2px solid #111}
+    </style></head><body>
+    <h1>Purchase History — ${escapeHtml(data.purchase_type_label)} — ${data.year}</h1>
+    <div class="muted">Sorted by ${SORT_LABELS[data.sorted_by]} · ${data.supplier_count} suppliers · Printed ${new Date().toLocaleDateString('en-ZA')}</div>
+    <table><thead><tr><th>Acc No</th><th>Supplier</th><th class="r">Total Purch</th>${head}</tr></thead>
+    <tbody>${rows}</tbody>
+    <tfoot><tr><td colspan="2">Totals</td><td class="r">${fmt(data.summary.total_purchases)}</td>
+      ${data.summary.months.map((m) => `<td class="r">${fmt(m)}</td>`).join('')}</tr></tfoot></table>
+    </body></html>`);
+  w.document.close();
+  w.focus();
+  w.print();
 }

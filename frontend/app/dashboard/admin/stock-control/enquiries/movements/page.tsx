@@ -1,306 +1,215 @@
 'use client';
 
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
 import { useQuery } from '@tanstack/react-query';
-import { getTransactions, getStockItems } from '@/lib/stockApi';
+import { AlertTriangle, Loader, TrendingUp, X } from 'lucide-react';
 import { Card } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select';
-import { 
-  Loader, ArrowLeft, ArrowDown, ArrowUp, 
-  Package, Filter, Download, Calendar
-} from 'lucide-react';
-import Link from 'next/link';
-import { Pagination } from '@/components/ui/pagination';
+import { stockControlApi } from '@/lib/stockControlApi';
+import {
+  DateRangeFields,
+  EnquiryHeader,
+  StockCodePicker,
+  fmtDate,
+  money,
+  qty,
+  td,
+  th,
+  toNum,
+} from '@/components/stock-control/enquiries/EnquiryKit';
 
-export default function MovementsPage() {
-  const [page, setPage] = useState(1);
-  const [filters, setFilters] = useState({
-    search: '',
-    transaction_type: '',
-    date_from: '',
-    date_to: '',
+/** YYYY-MM-DD in local time (toISOString would shift the day in UTC+ zones). */
+const isoDate = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+/** Manual §3.3 [334.htm] — Stock Movements for one stock item. */
+function StockMovementsEnquiry() {
+  const params = useSearchParams();
+  const [stockCode, setStockCode] = useState(params.get('code') || '');
+  // Same defaults the backend applies, shown in the fields: 1st of this month to today.
+  const [dateFrom, setDateFrom] = useState(() => {
+    const d = new Date();
+    return isoDate(new Date(d.getFullYear(), d.getMonth(), 1));
   });
+  const [dateTo, setDateTo] = useState(() => isoDate(new Date()));
+  // "Find stock movement by date": when set, only that day's movements are shown.
+  const [findDate, setFindDate] = useState('');
+  const rangeInvalid = !findDate && Boolean(dateFrom && dateTo && dateFrom > dateTo);
+  const from = findDate || dateFrom;
+  const to = findDate || dateTo;
 
-  const { data: _stockItems } = useQuery({
-    queryKey: ['stock-items-minimal'],
-    queryFn: () => getStockItems({ page_size: 100 }),
-    staleTime: 5 * 60 * 1000,
-  });
-
-  const { data: transactions, isLoading } = useQuery({
-    queryKey: ['stock-transactions', filters, page],
-    queryFn: () => getTransactions({
-      search: filters.search || undefined,
-      transaction_type: filters.transaction_type || undefined,
-      date_from: filters.date_from || undefined,
-      date_to: filters.date_to || undefined,
-      page,
-      page_size: 20,
-    }),
+  const { data, isLoading, error } = useQuery({
+    queryKey: ['stock-item-movements', stockCode, from, to],
+    queryFn: () =>
+      stockControlApi.enquiries.itemMovements(stockCode, {
+        date_from: from || undefined,
+        date_to: to || undefined,
+      }),
+    enabled: Boolean(stockCode) && !rangeInvalid,
     staleTime: 30 * 1000,
   });
 
-  const handleFilterChange = (key: string, value: string) => {
-    setFilters(prev => ({ ...prev, [key]: value }));
-    setPage(1);
-  };
-
-  const clearFilters = () => {
-    setFilters({
-      search: '',
-      transaction_type: '',
-      date_from: '',
-      date_to: '',
-    });
-    setPage(1);
-  };
-
-  const hasActiveFilters = filters.search || filters.transaction_type || filters.date_from || filters.date_to;
-
   return (
     <div className="space-y-6">
-      {/* Header */}
-      <div className="flex items-center gap-4">
-        <Link href="/dashboard/admin/stock-control/enquiries">
-          <Button variant="outline" size="sm">
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Back
-          </Button>
-        </Link>
-        <div>
-          <h1 className="text-3xl font-bold">Stock Movements</h1>
-          <p className="text-gray-600 mt-1">View transaction history and movement patterns</p>
-        </div>
-      </div>
+      <EnquiryHeader title="Stock Movements" subtitle="Quantity in, out and running balance for a stock item" />
 
-      {/* Filters */}
-      <Card className="p-6">
-        <div className="flex items-center gap-2 mb-4">
-          <Filter className="w-5 h-5 text-gray-600" />
-          <h2 className="text-lg font-semibold">Filters</h2>
-          {hasActiveFilters && (
-            <Button variant="ghost" size="sm" onClick={clearFilters} className="ml-auto text-red-600">
-              Clear Filters
-            </Button>
+      <Card className="p-4 space-y-4">
+        <div className="max-w-xl">
+          <StockCodePicker onSelect={(i) => setStockCode(i.stock_code)} />
+        </div>
+        <div className="flex flex-wrap items-end gap-4">
+          <DateRangeFields
+            from={dateFrom}
+            to={dateTo}
+            onChange={(f, t) => {
+              setDateFrom(f);
+              setDateTo(t);
+              setFindDate('');
+            }}
+          />
+          {stockCode && (
+            <div className="print:hidden">
+              <label className="block text-sm font-medium text-gray-700 mb-1">Find by date</label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="date"
+                  value={findDate}
+                  onChange={(e) => setFindDate(e.target.value)}
+                  className="px-3 py-2 border rounded-lg bg-white"
+                />
+                {findDate && (
+                  <button
+                    type="button"
+                    onClick={() => setFindDate('')}
+                    className="flex items-center gap-1 text-sm text-blue-600 hover:underline"
+                  >
+                    <X className="w-4 h-4" />
+                    Back to period
+                  </button>
+                )}
+              </div>
+            </div>
           )}
         </div>
-        
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-          <div>
-            <label className="text-sm font-medium text-gray-700 mb-1 block">Stock Code</label>
-            <Input
-              placeholder="Search by code..."
-              value={filters.search}
-              onChange={(e) => handleFilterChange('search', e.target.value)}
-            />
-          </div>
-
-          <div>
-            <label className="text-sm font-medium text-gray-700 mb-1 block">Transaction Type</label>
-            <Select 
-              value={filters.transaction_type || 'all'} 
-              onValueChange={(value) => handleFilterChange('transaction_type', value === 'all' ? '' : value)}
-            >
-              <SelectTrigger>
-                <SelectValue placeholder="All Types" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">All Types</SelectItem>
-                <SelectItem value="IN">Incoming</SelectItem>
-                <SelectItem value="OUT">Outgoing</SelectItem>
-                <SelectItem value="ADJ">Adjustment</SelectItem>
-                <SelectItem value="SAL">Sales</SelectItem>
-                <SelectItem value="RET">Return</SelectItem>
-                <SelectItem value="GRN">Goods Received</SelectItem>
-                <SelectItem value="TRF">Transfer</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div>
-            <label className="text-sm font-medium text-gray-700 mb-1 block">Date From</label>
-            <Input
-              type="date"
-              value={filters.date_from}
-              onChange={(e) => handleFilterChange('date_from', e.target.value)}
-            />
-          </div>
-
-          <div>
-            <label className="text-sm font-medium text-gray-700 mb-1 block">Date To</label>
-            <Input
-              type="date"
-              value={filters.date_to}
-              onChange={(e) => handleFilterChange('date_to', e.target.value)}
-            />
-          </div>
-
-          <div className="flex items-end">
-            <Button variant="outline" className="w-full">
-              <Download className="w-4 h-4 mr-2" />
-              Export
-            </Button>
-          </div>
-        </div>
+        {rangeInvalid ? (
+          <p className="text-xs text-red-600">The From date must be on or before the To date.</p>
+        ) : findDate ? (
+          <p className="text-xs text-blue-700">Showing movements on {fmtDate(findDate)} only.</p>
+        ) : (
+          <p className="text-xs text-gray-500">
+            Start date defaults to the 1st of the current month; end date to today.
+          </p>
+        )}
       </Card>
 
-      {/* Summary Stats */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4">
-        <Card className="p-4 border-l-4 border-l-green-500">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-xs text-gray-600 uppercase">Total Incoming</p>
-              <p className="text-xl font-bold text-green-600">
-                {Number(transactions?.results
-                  ?.filter((t: any) => t.transaction_type === 'IN' || t.transaction_type === 'GRN')
-                  ?.reduce((sum: number, t: any) => sum + (t.quantity > 0 ? t.quantity : 0), 0)
-                  || 0).toFixed(0) || 0}
-              </p>
-            </div>
-            <ArrowDown className="w-8 h-8 text-green-200" />
-          </div>
-        </Card>
-
-        <Card className="p-4 border-l-4 border-l-red-500">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-xs text-gray-600 uppercase">Total Outgoing</p>
-              <p className="text-xl font-bold text-red-600">
-                {Number(transactions?.results
-                  ?.filter((t: any) => t.transaction_type === 'OUT' || t.transaction_type === 'SAL')
-                  ?.reduce((sum: number, t: any) => sum + Math.abs(t.quantity < 0 ? t.quantity : 0), 0)
-                  || 0).toFixed(0) || 0}
-              </p>
-            </div>
-            <ArrowUp className="w-8 h-8 text-red-200" />
-          </div>
-        </Card>
-
-        <Card className="p-4 border-l-4 border-l-amber-500">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-xs text-gray-600 uppercase">Adjustments</p>
-              <p className="text-xl font-bold text-amber-600">
-                {transactions?.results
-                  ?.filter((t: any) => t.transaction_type === 'ADJ')
-                  ?.length || 0}
-              </p>
-            </div>
-            <Package className="w-8 h-8 text-amber-200" />
-          </div>
-        </Card>
-
-        <Card className="p-4 border-l-4 border-l-blue-500">
-          <div className="flex items-center justify-between">
-            <div>
-              <p className="text-xs text-gray-600 uppercase">Total Transactions</p>
-              <p className="text-xl font-bold text-blue-600">
-                {transactions?.count || 0}
-              </p>
-            </div>
-            <Calendar className="w-8 h-8 text-blue-200" />
-          </div>
-        </Card>
-      </div>
-
-      {/* Transactions Table */}
       <Card className="p-6">
-        <h3 className="text-lg font-semibold mb-4">Transaction History</h3>
-        
-        {isLoading ? (
-          <div className="flex items-center justify-center h-64">
-            <Loader className="w-8 h-8 animate-spin text-blue-600" />
+        <h2 className="text-xl font-semibold mb-4 flex items-center">
+          <TrendingUp className="w-5 h-5 mr-2" />
+          {data ? `${data.stock_code} - ${data.description}` : 'Select a stock item'}
+          {data && (
+            <span className="text-sm font-normal text-gray-500 ml-2">
+              {fmtDate(data.date_from)} to {fmtDate(data.date_to)}
+            </span>
+          )}
+        </h2>
+
+        {!stockCode ? (
+          <p className="text-gray-500 text-center py-12">Search for a stock item above to view its movements.</p>
+        ) : rangeInvalid ? (
+          <p className="text-gray-500 text-center py-12">Choose a valid date range.</p>
+        ) : isLoading ? (
+          <div className="flex items-center justify-center h-32">
+            <Loader className="w-6 h-6 animate-spin text-blue-600" />
           </div>
-        ) : transactions?.results && transactions.results.length > 0 ? (
+        ) : error || !data ? (
+          <p className="text-red-600 text-center py-12">Could not load movements for {stockCode}.</p>
+        ) : (
           <>
+            {data.truncated && (
+              <div className="mb-4 flex items-center gap-2 text-amber-700 bg-amber-50 border border-amber-200 rounded-lg p-3 text-sm">
+                <AlertTriangle className="w-4 h-4" />
+                Showing the first {data.rows.length} movements. Narrow the date range to see the rest.
+              </div>
+            )}
             <div className="overflow-x-auto">
               <table className="w-full">
                 <thead>
                   <tr className="border-b bg-gray-50">
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Date</th>
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Stock Code</th>
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Description</th>
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Type</th>
-                    <th className="text-right py-3 px-4 font-medium text-gray-600">Quantity</th>
-                    <th className="text-right py-3 px-4 font-medium text-gray-600">Unit Cost</th>
-                    <th className="text-right py-3 px-4 font-medium text-gray-600">Total</th>
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Reference</th>
-                    <th className="text-left py-3 px-4 font-medium text-gray-600">Department</th>
+                    <th className={`text-left ${th}`}>Date</th>
+                    <th className={`text-left ${th}`}>Movement Details</th>
+                    <th className={`text-left ${th}`}>Trans No.</th>
+                    <th className={`text-right ${th}`}>Qty In</th>
+                    <th className={`text-right ${th}`}>Qty Out</th>
+                    <th className={`text-right ${th}`}>Balance</th>
+                    <th className={`text-right ${th}`}>Value / Unit</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {transactions.results.map((tx: any) => (
-                    <tr key={tx.id} className="border-b hover:bg-gray-50">
-                      <td className="py-3 px-4">
-                        {tx.transaction_date ? new Date(tx.transaction_date).toLocaleDateString('en-ZA') : '-'}
+                  <tr className="border-b bg-blue-50 font-medium">
+                    <td className={td}>{fmtDate(data.date_from)}</td>
+                    <td className={td} colSpan={4}>
+                      Balance brought forward
+                    </td>
+                    <td className={`text-right ${td}`}>{qty(data.balance_bfwd)}</td>
+                    <td />
+                  </tr>
+                  {data.rows.map((r) => (
+                    <tr
+                      key={r.id}
+                      className="border-b hover:bg-gray-50"
+                    >
+                      <td className={td}>
+                        {fmtDate(r.transaction_date)}
+                        {r.transaction_time && <span className="text-xs text-gray-500 ml-1">{r.transaction_time.slice(0, 5)}</span>}
                       </td>
-                      <td className="py-3 px-4 font-mono">{tx.stock_code}</td>
-                      <td className="py-3 px-4 max-w-xs truncate">
-                        {tx.stock_item_detail?.description || tx.description || '-'}
+                      <td className={td}>{r.details}</td>
+                      <td className={`${td} font-mono`}>{r.transaction_number ?? '-'}</td>
+                      <td className={`text-right ${td} text-green-600`}>{toNum(r.quantity_in) ? qty(r.quantity_in) : ''}</td>
+                      <td className={`text-right ${td} text-red-600`}>{toNum(r.quantity_out) ? qty(r.quantity_out) : ''}</td>
+                      <td className={`text-right ${td} font-medium ${toNum(r.balance) < 0 ? 'text-red-600' : ''}`}>
+                        {qty(r.balance)}
                       </td>
-                      <td className="py-3 px-4">
-                        <span className={`px-2 py-1 rounded text-xs font-medium ${
-                          tx.transaction_type === 'IN' || tx.transaction_type === 'GRN'
-                            ? 'bg-green-100 text-green-800' 
-                            : tx.transaction_type === 'OUT' || tx.transaction_type === 'SAL'
-                            ? 'bg-red-100 text-red-800'
-                            : tx.transaction_type === 'ADJ'
-                            ? 'bg-amber-100 text-amber-800'
-                            : tx.transaction_type === 'RET'
-                            ? 'bg-purple-100 text-purple-800'
-                            : tx.transaction_type === 'TRF'
-                            ? 'bg-blue-100 text-blue-800'
-                            : 'bg-gray-100 text-gray-800'
-                        }`}>
-                          {tx.transaction_type}
-                        </span>
-                      </td>
-                      <td className={`py-3 px-4 text-right font-medium ${
-                        tx.quantity > 0 ? 'text-green-600' : 'text-red-600'
-                      }`}>
-                        {tx.quantity > 0 ? '+' : ''}{Number(tx.quantity || 0).toFixed(2)}
-                      </td>
-                      <td className="py-3 px-4 text-right">
-                        R {Number(tx.unit_cost || 0).toFixed(2) || '0.00'}
-                      </td>
-                      <td className="py-3 px-4 text-right font-medium">
-                        R {(Number(tx.quantity || 0) * Number(tx.unit_cost || 0)).toFixed(2)}
-                      </td>
-                      <td className="py-3 px-4 text-gray-600">
-                        {tx.reference || '-'}
-                      </td>
-                      <td className="py-3 px-4 text-gray-600">
-                        {tx.department_detail?.name || tx.department || '-'}
+                      <td className={`text-right ${td}`}>
+                        {money(r.transaction_type === 'SALE' || r.transaction_type === 'SALE_RETURN' ? r.unit_price : r.unit_cost)}
                       </td>
                     </tr>
                   ))}
                 </tbody>
+                <tfoot>
+                  <tr className="bg-gray-100 font-bold">
+                    <td className={td} colSpan={3}>
+                      Totals / balance carried forward
+                    </td>
+                    <td className={`text-right ${td}`}>{qty(data.total_in)}</td>
+                    <td className={`text-right ${td}`}>{qty(data.total_out)}</td>
+                    <td className={`text-right ${td}`}>{qty(data.balance_cfwd)}</td>
+                    <td />
+                  </tr>
+                </tfoot>
               </table>
             </div>
-
-            {transactions.count > 20 && (
-              <div className="flex items-center justify-between mt-4 pt-4 border-t">
-                <p className="text-sm text-gray-600">
-                  Showing {((page - 1) * 20) + 1} to {Math.min(page * 20, transactions.count)} of {transactions.count} transactions
-                </p>
-                <Pagination
-                  currentPage={page}
-                  totalPages={Math.ceil(transactions.count / 20)}
-                  onPageChange={setPage}
-                />
-              </div>
+            {data.rows.length === 0 && (
+              <p className="text-gray-500 text-center py-6">
+                {findDate ? `No movements on ${fmtDate(findDate)}.` : 'No movements in this period.'}
+              </p>
             )}
           </>
-        ) : (
-          <div className="text-center py-12">
-            <Package className="w-16 h-16 text-gray-300 mx-auto mb-4" />
-            <p className="text-gray-600 text-lg">No transactions found</p>
-            <p className="text-gray-500 text-sm mt-1">Try adjusting your filters</p>
-          </div>
         )}
       </Card>
     </div>
+  );
+}
+
+export default function StockMovementsPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="flex items-center justify-center h-32">
+          <Loader className="w-6 h-6 animate-spin text-blue-600" />
+        </div>
+      }
+    >
+      <StockMovementsEnquiry />
+    </Suspense>
   );
 }

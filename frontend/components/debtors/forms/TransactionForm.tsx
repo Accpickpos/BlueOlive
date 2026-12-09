@@ -7,6 +7,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader, AlertCircle, CheckCircle } from 'lucide-react';
 import type { TransactionType } from '@/lib/types/debtors';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface TransactionFormProps {
   onSuccess?: () => void;
@@ -17,7 +18,7 @@ export default function TransactionForm({ onSuccess }: TransactionFormProps) {
     debtor_id: '',
     amount: '',
     description: '',
-    transaction_date: new Date().toISOString().split('T')[0],
+    transaction_date: toLocalISODate(),
     transaction_type: 'IN' as TransactionType,
   });
 
@@ -59,7 +60,7 @@ export default function TransactionForm({ onSuccess }: TransactionFormProps) {
         debtor_id: '',
         amount: '',
         description: '',
-        transaction_date: new Date().toISOString().split('T')[0],
+        transaction_date: toLocalISODate(),
         transaction_type: 'IN' as TransactionType,
       });
       setTimeout(() => {

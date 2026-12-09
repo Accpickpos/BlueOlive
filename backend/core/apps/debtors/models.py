@@ -304,6 +304,16 @@ class Debtor(TimeStampedModel):
     is_active = models.BooleanField(
         default=True, help_text="Active status (for soft delete)"
     )
+    # Salesman as a system user. Users live in the tenant database and
+    # debtors in the shop database, so this is the user's id rather than a
+    # ForeignKey; salesman_name keeps the name readable on reports even if
+    # the user is later removed. darea remains the legacy numeric salesman.
+    salesman_user_id = models.IntegerField(
+        null=True, blank=True, db_index=True, help_text="Salesman (user id)"
+    )
+    salesman_name = models.CharField(
+        max_length=150, blank=True, default="", help_text="Salesman name at time of allocation"
+    )
 
     class Meta:
         db_table = "dmast"

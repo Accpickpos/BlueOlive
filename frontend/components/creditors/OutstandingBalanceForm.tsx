@@ -8,28 +8,37 @@ import {
   OutstandingBalanceCaptureData,
   useCreditorsAPI 
 } from '@/lib/creditorsApi';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface OutstandingBalanceFormProps {
   suppliers: Supplier[];
   balance?: OutstandingBalance;
-  onSuccess: () => void;
+  /** Supplier preselected for a new capture (next in take-on order). */
+  defaultCreditorId?: number;
+  supplierLabel?: (supplier: Supplier) => string;
+  onSuccess: (creditorId?: number) => void;
   onCancel: () => void;
 }
 
 export default function OutstandingBalanceForm({
   suppliers,
   balance,
+  defaultCreditorId,
+  supplierLabel = (s) => `${s.supplier_number} - ${s.name}`,
   onSuccess,
   onCancel,
 }: OutstandingBalanceFormProps) {
   const api = useCreditorsAPI();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const defaultSupplier = !balance && defaultCreditorId
+    ? suppliers.find(s => s.id === defaultCreditorId)
+    : undefined;
   const [formData, setFormData] = useState<OutstandingBalanceCaptureData>({
-    creditor: balance?.creditor || 0,
-    supplier_account_number: balance?.supplier_account_number || '',
-    capture_date: balance?.capture_date || new Date().toISOString().split('T')[0],
-    as_at_date: balance?.as_at_date || new Date().toISOString().split('T')[0],
+    creditor: balance?.creditor || defaultSupplier?.id || 0,
+    supplier_account_number: balance?.supplier_account_number || defaultSupplier?.supplier_number || '',
+    capture_date: balance?.capture_date || toLocalISODate(),
+    as_at_date: balance?.as_at_date || toLocalISODate(),
     balance: balance?.balance || 0,
     balance_current: balance?.balance_current || 0,
     balance_30_days: balance?.balance_30_days || 0,
@@ -86,7 +95,7 @@ export default function OutstandingBalanceForm({
         console.log('Outstanding balance captured successfully');
       }
       
-      onSuccess();
+      onSuccess(formData.creditor);
     } catch (err: unknown) {
       console.error('Failed to save outstanding balance:', err);
       setError((err as MaybeAxiosError).message || 'Failed to save outstanding balance');
@@ -120,7 +129,7 @@ export default function OutstandingBalanceForm({
             <option value="">Select a supplier</option>
             {suppliers.map(supplier => (
               <option key={supplier.id} value={supplier.id}>
-                {supplier.supplier_number} - {supplier.name}
+                {supplierLabel(supplier)}
               </option>
             ))}
           </select>

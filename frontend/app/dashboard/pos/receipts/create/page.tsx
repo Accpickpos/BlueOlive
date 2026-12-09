@@ -24,9 +24,9 @@ import { DebtorPicker } from '@/components/pos/DebtorPicker';
 import {
   AlertCircle,
   Plus,
-  ArrowLeft,
   Check,
 } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function CreateReceipt() {
   const { user } = useAuth();
@@ -36,7 +36,7 @@ export default function CreateReceipt() {
   const [formData, setFormData] = useState({
     debtor_account_number: '',
     receipt_type: 'BALANCE_FORWARD' as 'BALANCE_FORWARD' | 'OPEN_ITEM' | 'POST_DATED_CHEQUE',
-    receipt_date: new Date().toISOString().split('T')[0],
+    receipt_date: toLocalISODate(),
     amount: 0,
     notes: '',
   });
@@ -200,14 +200,6 @@ export default function CreateReceipt() {
         {/* Header */}
         <div className="flex items-center justify-between mb-8">
           <div className="flex items-center gap-4">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => router.push('/dashboard/pos')}
-              className="hover:bg-slate-200"
-            >
-              <ArrowLeft className="h-5 w-5" />
-            </Button>
             <div>
               <h1 className="text-3xl font-bold text-slate-900">Record Payment Receipt</h1>
               <p className="text-slate-600 mt-1">Process debtor account payments</p>

@@ -8,6 +8,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader, Check } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function CreditorPaymentsPage() {
   const [selectedAccount, setSelectedAccount] = useState<CreditorAccount | null>(null);
@@ -17,7 +18,7 @@ export default function CreditorPaymentsPage() {
     amount_paid: number;
     transaction_reference?: string;
   }>({
-    transaction_date: new Date().toISOString().split('T')[0],
+    transaction_date: toLocalISODate(),
     amount_paid: 0,
     transaction_reference: '',
   });
@@ -50,7 +51,7 @@ export default function CreditorPaymentsPage() {
       alert('Payment recorded successfully');
       setSelectedAccount(null);
       setPaymentData({
-        transaction_date: new Date().toISOString().split('T')[0],
+        transaction_date: toLocalISODate(),
         amount_paid: 0,
         transaction_reference: '',
       });
@@ -144,7 +145,7 @@ export default function CreditorPaymentsPage() {
                 onClick={() => {
                   setSelectedAccount(null);
                   setPaymentData({
-                    transaction_date: new Date().toISOString().split('T')[0],
+                    transaction_date: toLocalISODate(),
                     amount_paid: 0,
                     transaction_reference: '',
                   });

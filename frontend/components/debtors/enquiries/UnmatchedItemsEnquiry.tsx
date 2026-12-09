@@ -101,8 +101,16 @@ export default function UnmatchedItemsEnquiry() {
   };
 
   const uniqueDebtors = [...new Set(unmatchedItems.map(item => item.debtor_name))];
-  const filteredItems = selectedDebtor
-    ? unmatchedItems.filter(item => item.debtor_name === selectedDebtor)
+  const debtorOptions = Array.from(
+    new Map(unmatchedItems.map(item => [String(item.debtor_id), item.debtor_name])).entries()
+  );
+  const debtorTerm = selectedDebtor.trim().toLowerCase();
+  const filteredItems = debtorTerm
+    ? unmatchedItems.filter(
+        item =>
+          item.debtor_name.toLowerCase().includes(debtorTerm) ||
+          String(item.debtor_id).toLowerCase().includes(debtorTerm)
+      )
     : unmatchedItems;
 
   const totalBalance = filteredItems.reduce((sum, item) => sum + item.balance_due, 0);
@@ -143,16 +151,32 @@ export default function UnmatchedItemsEnquiry() {
       <div className="flex gap-4 items-center bg-gray-50 p-4 rounded-lg border border-gray-200">
         <div className="flex-1">
           <label className="block text-sm font-medium text-gray-700 mb-2">Filter by Debtor</label>
-          <select
-            value={selectedDebtor}
-            onChange={(e) => setSelectedDebtor(e.target.value)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-          >
-            <option value="">All Debtors</option>
-            {uniqueDebtors.map(debtor => (
-              <option key={debtor} value={debtor}>{debtor}</option>
-            ))}
-          </select>
+          <div className="relative">
+            <input
+              type="text"
+              list="unmatched-debtor-options"
+              value={selectedDebtor}
+              onChange={(e) => setSelectedDebtor(e.target.value)}
+              placeholder="All debtors — type account # or name..."
+              autoComplete="off"
+              className="w-full px-3 py-2 pr-8 border border-gray-300 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+            />
+            {selectedDebtor && (
+              <button
+                type="button"
+                onClick={() => setSelectedDebtor('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                aria-label="Clear debtor filter"
+              >
+                ×
+              </button>
+            )}
+            <datalist id="unmatched-debtor-options">
+              {debtorOptions.map(([account, name]) => (
+                <option key={account} value={name}>{`Account ${account}`}</option>
+              ))}
+            </datalist>
+          </div>
         </div>
 
         <div className="flex gap-2">

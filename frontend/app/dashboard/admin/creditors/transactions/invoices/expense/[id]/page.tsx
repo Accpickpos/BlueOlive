@@ -9,6 +9,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function ExpenseInvoiceForm() {
   const router = useRouter();
@@ -19,8 +20,8 @@ export default function ExpenseInvoiceForm() {
   const [formData, setFormData] = useState(() => ({
     supplier_id: 0,
     invoice_number: '',
-    invoice_date: new Date().toISOString().split('T')[0],
-    due_date: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0],
+    invoice_date: toLocalISODate(),
+    due_date: toLocalISODate(new Date(Date.now() + 30 * 24 * 60 * 60 * 1000)),
     category_id: 0,
     description: '',
     amount: 0,

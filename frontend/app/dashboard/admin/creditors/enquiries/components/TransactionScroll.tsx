@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ArrowLeft, Download } from 'lucide-react';
 import { API_BASE_URL } from '@/lib/api-config';
+import { toLocalISODate } from '@/lib/localDate';
 
 const TRANSACTION_TYPES = [
   { value: 'INVOICE_STOCK', label: 'Invoice - Stock' },
@@ -20,9 +21,9 @@ const TRANSACTION_TYPES = [
 
 export default function TransactionScroll({ onBack }: { onBack: () => void }) {
   const [startDate, setStartDate] = useState(
-    new Date(new Date().getFullYear(), new Date().getMonth(), 1).toISOString().split('T')[0]
+    toLocalISODate(new Date(new Date().getFullYear(), new Date().getMonth(), 1))
   );
-  const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
+  const [endDate, setEndDate] = useState(toLocalISODate());
   const [enquiryType, setEnquiryType] = useState<'scroll' | 'totals'>('scroll');
   const [selectedTypes, setSelectedTypes] = useState<string[]>([]);
   const [scrollData, setScrollData] = useState<any>(null);

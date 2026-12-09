@@ -552,6 +552,7 @@ class CreditorCreditNoteLineItemInline(admin.TabularInline):
     fields = (
         "line_number",
         "stock_item",
+        "expense_category",
         "quantity_returned",
         "unit_cost",
         "tax_code",

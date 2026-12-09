@@ -24,6 +24,7 @@ import {
 } from '@/components/pos/form-components';
 import { DebtorPicker, StockItemPicker } from '@/components/pos';
 import type { MaybeAxiosError } from '@/lib/types/errors';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function CreateInvoice() {
   const { user, isLoading: authLoading } = useAuth();
@@ -40,7 +41,7 @@ export default function CreateInvoice() {
 
   // Header
   const [headerData, setHeaderData] = useState({
-    invoice_date: new Date().toISOString().split('T')[0],
+    invoice_date: toLocalISODate(),
     delivery_date: '',
     delivery_details: '',
     reg_make_names: '',

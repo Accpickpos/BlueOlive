@@ -6,6 +6,7 @@ import cashBookApi from '@/lib/cashBookApi';
 import { getApiErrorMessage } from '@/lib/api';
 import { IncomeCategory, OtherIncomeEntry } from '@/lib/types/cashBook';
 import { BalanceCard } from '@/components/cash-book';
+import { toLocalISODate } from '@/lib/localDate';
 
 // Backend only supports these discrete tax codes — there is no free-form
 // VAT-rate input (see CashBookVATService.TAX_CODE_MAP).
@@ -27,7 +28,7 @@ export default function OtherIncomeEntryPage() {
 
   const [showForm, setShowForm] = useState(false);
   const [formData, setFormData] = useState({
-    transaction_date: new Date().toISOString().split('T')[0],
+    transaction_date: toLocalISODate(),
     description: '',
     value_excl_vat: 0,
     income_category_id: 0,
@@ -126,7 +127,7 @@ export default function OtherIncomeEntryPage() {
       setSuccess('Other income entry created successfully!');
 
       setFormData({
-        transaction_date: new Date().toISOString().split('T')[0],
+        transaction_date: toLocalISODate(),
         description: '',
         value_excl_vat: 0,
         income_category_id: 0,

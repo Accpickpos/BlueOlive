@@ -3,6 +3,7 @@
 import { useState, useEffect } from 'react';
 import { apiRequest, getApiErrorMessage } from '@/lib/api';
 import debtorsApi from '@/lib/debtorsApi';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface ReceiptRecord {
   id: string;
@@ -21,7 +22,7 @@ interface BatchReceiptData {
 export default function BatchReceiptPostingForm() {
   const [formData, setFormData] = useState<BatchReceiptData>({
     batch_reference: '',
-    posting_date: new Date().toISOString().split('T')[0],
+    posting_date: toLocalISODate(),
     receipts: [{ id: '1', debtor_id: 0, debtor_name: '', amount: '', reference: '' }],
   });
 
@@ -131,7 +132,7 @@ export default function BatchReceiptPostingForm() {
       setSuccess(`Batch ${formData.batch_reference} posted successfully with ${validReceipts.length} receipts (Total: R${getTotalAmount().toFixed(2)})`);
       setFormData({
         batch_reference: '',
-        posting_date: new Date().toISOString().split('T')[0],
+        posting_date: toLocalISODate(),
         receipts: [{ id: '1', debtor_id: 0, debtor_name: '', amount: '', reference: '' }],
       });
     } catch (err: unknown) {

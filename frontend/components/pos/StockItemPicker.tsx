@@ -54,7 +54,7 @@ export function StockItemPicker({
             <div className="text-right ml-4 flex-shrink-0">
               <div className="font-medium text-green-600">R{Number(item.selling_price_1 || 0).toFixed(2)}</div>
               <div className="text-xs text-gray-400">
-                Cost: R{Number(item.average_cost || item.cost_price || 0).toFixed(2)}
+                Cost: R{(Number(item.average_cost) || Number(item.cost_price) || 0).toFixed(2)}
               </div>
               <div className={`text-xs font-medium ${outOfStock ? 'text-red-600' : 'text-gray-500'}`}>
                 {qty} on hand{outOfStock ? ' — out of stock' : ''}
@@ -68,7 +68,9 @@ export function StockItemPicker({
           stock_code: item.stock_code,
           description: item.description,
           selling_price: Number(item.selling_price_1 || 0),
-          cost_price: Number(item.average_cost || item.cost_price || 0),
+          // average_cost arrives as "0.00" (a truthy string) when unset, so compare
+          // numbers - otherwise the real cost_price is skipped and sales post at R0 cost.
+          cost_price: Number(item.average_cost) || Number(item.cost_price) || 0,
           tax_code: String(item.tax_code),
           tax_code_detail: item.tax_code_detail,
           quantity_on_hand: Number(item.available_quantity ?? item.quantity_on_hand ?? 0),

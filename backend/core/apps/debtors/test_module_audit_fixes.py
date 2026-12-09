@@ -231,3 +231,51 @@ class GetDebtorStatementTests(TestCase):
         self.assertEqual(statement["opening_balance"], Decimal("0.00"))
         self.assertEqual(statement["closing_balance"], Decimal("0.00"))
         self.assertEqual(list(statement["transactions"]), [])
+
+    def test_statement_excludes_draft_and_void_transactions(self):
+        DebtorService.post_debtran(
+            debtor=self.debtor,
+            dtype="IN",
+            dttot=Decimal("100.00"),
+            transaction_date=date(2026, 2, 5),
+        )
+        for status_value, amount in (("void", "50.00"), ("draft", "25.00")):
+            DebtorService.post_debtran(
+                debtor=self.debtor,
+                dtype="IN",
+                dttot=Decimal(amount),
+                transaction_date=date(2026, 2, 6),
+            )
+            DebtorTransaction.objects.filter(
+                debtor=self.debtor, total_amount=Decimal(amount)
+            ).update(status=status_value)
+
+        statement = DebtorService.get_debtor_statement(
+            self.debtor, start_date=date(2026, 2, 1), end_date=date(2026, 2, 28)
+        )
+        self.assertEqual(statement["closing_balance"], Decimal("100.00"))
+        self.assertEqual(len(list(statement["transactions"])), 1)
+
+    def test_render_statement_html_shows_balances_and_running_total(self):
+        DebtorService.post_debtran(
+            debtor=self.debtor,
+            dtype="IN",
+            dttot=Decimal("100.00"),
+            transaction_date=date(2026, 1, 15),
+        )
+        DebtorService.post_debtran(
+            debtor=self.debtor,
+            dtype="IN",
+            dttot=Decimal("40.00"),
+            transaction_date=date(2026, 2, 10),
+        )
+        statement = DebtorService.get_debtor_statement(
+            self.debtor, start_date=date(2026, 2, 1), end_date=date(2026, 2, 28)
+        )
+        html = DebtorService.render_statement_html(statement, message="Hi <b>there</b>")
+
+        self.assertIn("Statement Debtor", html)
+        self.assertIn("R100.00", html)  # opening balance
+        self.assertIn("R140.00", html)  # closing / running balance
+        self.assertIn("28/02/2026", html)
+        self.assertIn("Hi &lt;b&gt;there&lt;/b&gt;", html)  # message is escaped

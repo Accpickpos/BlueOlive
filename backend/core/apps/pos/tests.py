@@ -353,6 +353,50 @@ class CashSaleServiceTestCase(TransactionTestCase):
 
         self.assertEqual(self.stock_item.quantity_on_hand, Decimal("90"))
 
+        # The logged-in cashier is recorded as the sale's salesman.
+        from apps.stock_control.models import StockTransaction
+
+        tx = StockTransaction.objects.get(
+            stock_item=self.stock_item, transaction_type="SALE"
+        )
+        self.assertEqual(tx.created_by, "cashier1")
+        # Sales value excl. VAT: 1140.00 line total - 140.00 VAT.
+        self.assertEqual(tx.value, Decimal("1000.00"))
+        # Rung-up time for Hourly Analysis, and the item's department.
+        self.assertIsNotNone(tx.transaction_time)
+        self.assertEqual(tx.department, self.stock_item.department)
+
+    def test_post_cash_sale_falls_back_to_item_cost(self):
+        """A line posted without a cost uses the stock item's cost."""
+        from apps.stock_control.models import StockTransaction
+
+        self.stock_item.cost_price = Decimal("60.00")
+        self.stock_item.save()
+        sale = CashSale.objects.create(
+            sale_number="SALE-002",
+            sale_date=date.today(),
+            cashier=self.user,
+            station_number=1,
+        )
+        CashSaleLine.objects.create(
+            cash_sale=sale,
+            line_number=1,
+            stock_code="SKU001",
+            description="Test Item",
+            quantity=Decimal("1"),
+            unit_price=Decimal("100.00"),
+            line_total=Decimal("114.00"),
+            vat_amount=Decimal("14.00"),
+            cost_price=Decimal("0"),
+        )
+
+        CashSaleService.post_cash_sale(sale)
+
+        tx = StockTransaction.objects.get(
+            stock_item=self.stock_item, transaction_type="SALE"
+        )
+        self.assertEqual(tx.unit_cost, Decimal("60.00"))
+
     def test_post_already_posted_sale_fails(self):
         """Test that posting already-posted sale raises error."""
         sale = CashSale.objects.create(
@@ -366,3 +410,78 @@ class CashSaleServiceTestCase(TransactionTestCase):
 
         with self.assertRaises(InvalidDocumentState):
             CashSaleService.post_cash_sale(sale)
+
+
+class CashSaleCreateEndpointTestCase(TestCase):
+    """
+    POST /cash-sales/ must post the sale (deduct stock) — the POS screen
+    never calls post_sale. TestCase rather than TransactionTestCase so the
+    seeded AccessGrant rows survive between tests.
+    """
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            username="cashier-endpoint",
+            password="testpass123",  # nosec B105 B106 - test fixture password
+            is_superuser=True,
+        )
+        department = SalesDepartment.objects.create(number=1, name="General Items")
+        self.stock_item = StockItem.objects.create(
+            stock_code="SKU001",
+            description="Test Item",
+            department=department,
+            quantity_on_hand=Decimal("10"),
+            cost_price=Decimal("50.00"),
+            selling_price_1=Decimal("100.00"),
+        )
+
+    def _post_sale(self, tenders=None):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from .views import CashSaleViewSet
+
+        payload = {
+            "sale_date": str(date.today()),
+            "lines": [
+                {
+                    "stock_code": "SKU001",
+                    "description": "Test Item",
+                    "quantity": "1",
+                    "unit_price": "100.00",
+                    "cost_price": "50.00",
+                }
+            ],
+        }
+        if tenders:
+            payload["tenders"] = tenders
+        request = APIRequestFactory().post(
+            "/api/v1/pos/cash-sales/", payload, format="json"
+        )
+        request.session = {}
+        force_authenticate(request, user=self.user)
+        return CashSaleViewSet.as_view({"post": "create"})(request)
+
+    def test_create_posts_sale_and_reduces_stock(self):
+        response = self._post_sale(tenders=[{"tender_type": "CASH", "amount": "114.00"}])
+
+        self.assertEqual(response.status_code, 201, response.data)
+        self.stock_item.refresh_from_db()
+        self.assertEqual(self.stock_item.quantity_on_hand, Decimal("9"))
+        sale = CashSale.objects.get(pk=response.data["id"])
+        self.assertTrue(sale.is_posted)
+        self.assertEqual(sale.cashier, self.user)
+        self.assertTrue(
+            CashControl.objects.filter(cashier=self.user, cash_sales_count=1).exists()
+        )
+
+    def test_create_rolls_back_on_insufficient_stock(self):
+        self.stock_item.quantity_on_hand = Decimal("0")
+        self.stock_item.allow_negative_quantities = False
+        self.stock_item.save()
+
+        response = self._post_sale()
+
+        self.assertEqual(response.status_code, 400, response.data)
+        self.assertFalse(CashSale.objects.exists())
+        self.stock_item.refresh_from_db()
+        self.assertEqual(self.stock_item.quantity_on_hand, Decimal("0"))

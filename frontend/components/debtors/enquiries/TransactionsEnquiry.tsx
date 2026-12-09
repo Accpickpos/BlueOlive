@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { apiRequest } from '@/lib/api';
+import { toLocalISODate } from '@/lib/localDate';
 
 type TransactionType = 'invoice' | 'creditnote' | 'cashsale' | 'cashreturn' | 'receipt' | 'discount' | 'interest' | 'debitjournal' | 'creditjournal' | 'laybye' | 'all';
 type SubMenu = 'main' | 'grossprofit' | 'search' | 'daily' | 'cashup';
@@ -18,8 +19,8 @@ interface Transaction {
 }
 
 export default function TransactionsEnquiry() {
-  const [startDate, setStartDate] = useState(new Date(new Date().getFullYear(), 0, 1).toISOString().split('T')[0]);
-  const [endDate, setEndDate] = useState(new Date().toISOString().split('T')[0]);
+  const [startDate, setStartDate] = useState(toLocalISODate(new Date(new Date().getFullYear(), 0, 1)));
+  const [endDate, setEndDate] = useState(toLocalISODate());
   const [selectedTypes, setSelectedTypes] = useState<TransactionType[]>(['all']);
   const [subMenu, setSubMenu] = useState<SubMenu>('main');
   const [transactions, setTransactions] = useState<Transaction[]>([]);

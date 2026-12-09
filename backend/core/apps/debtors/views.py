@@ -14,6 +14,7 @@ from apps.pos.models import CashSale, CreditNote, Invoice, JobCard
 from apps.purchase_orders.models import PurchaseOrder
 from apps.shop_filter_mixin import ShopFilterMixin
 from django.db import transaction as db_transaction
+from django.http import HttpResponse
 from django.db.models import Count, F, Q, Sum
 from django.db.models.functions import TruncMonth
 from django_filters.rest_framework import DjangoFilterBackend
@@ -90,7 +91,12 @@ class DebtorViewSet(
         actions below: block/unblock/convert_category) additionally require
         CanModifyDebtor's ADMIN/MANAGER role check.
         """
-        if self.request.method in SAFE_METHODS:
+        # A statement run only reads, unless it emails debtors.
+        read_only_run = (
+            getattr(self, "action", None) == "statements_run"
+            and self.request.data.get("mode") != "email"
+        )
+        if self.request.method in SAFE_METHODS or read_only_run:
             permission_classes = [IsAuthenticated, HasDebtorPermission]
         else:
             permission_classes = [IsAuthenticated, HasDebtorPermission, CanModifyDebtor]
@@ -151,7 +157,7 @@ class DebtorViewSet(
         super().perform_destroy(instance)
 
     @action(detail=True, methods=["get"])
-    def transactions(self, request, pk=None):
+    def transactions(self, request, dno=None):
         """Get all transactions for a debtor (DEBTRAN)."""
         try:
             debtor = self.get_object()
@@ -235,7 +241,7 @@ class DebtorViewSet(
             )
 
     @action(detail=True, methods=["post"])
-    def block(self, request, pk=None):
+    def block(self, request, dno=None):
         """Block a debtor account."""
         try:
             debtor = self.get_object()
@@ -253,7 +259,7 @@ class DebtorViewSet(
             )
 
     @action(detail=True, methods=["post"])
-    def unblock(self, request, pk=None):
+    def unblock(self, request, dno=None):
         """Unblock a debtor account."""
         try:
             debtor = self.get_object()
@@ -271,7 +277,7 @@ class DebtorViewSet(
             )
 
     @action(detail=True, methods=["get"])
-    def balance_details(self, request, pk=None):
+    def balance_details(self, request, dno=None):
         """Get detailed balance breakdown for debtor."""
         try:
             debtor = self.get_object()
@@ -396,42 +402,505 @@ class DebtorViewSet(
 
     @action(detail=False, methods=["get"], url_path="top-accounts")
     def top_accounts(self, request):
-        """Get top debtor accounts by balance."""
+        """
+        Top Accounts (Debtors Account Performance). Params:
+        by_salesman=yes|no (default no) groups accounts by salesman/area
+        with subtotals; skip_no_sales=yes|no (default yes);
+        salesman_user=<user id> or legacy salesman=<sales area number>
+        limits the report to one salesman.
+        """
+        from .summary_reports import top_accounts_report
+
+        salesman = request.query_params.get("salesman") or None
+        salesman_user = request.query_params.get("salesman_user") or None
+        if salesman is not None and not salesman.isdigit():
+            return Response(
+                {"status": "error", "message": "salesman must be a sales area number"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        if salesman_user is not None and not salesman_user.isdigit():
+            return Response(
+                {"status": "error", "message": "salesman_user must be a user id"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        data = top_accounts_report(
+            self.get_queryset(),
+            by_salesman=self._yes(request, "by_salesman", False),
+            skip_no_sales=self._yes(request, "skip_no_sales", True),
+            salesman=salesman,
+            salesman_user=salesman_user,
+        )
+        return Response(data)
+
+    @action(detail=False, methods=["get"], url_path="credit-limit-warning")
+    def credit_limit_warning(self, request):
+        """
+        Credit Limit Warning. Params: basis=limit|terms, sort=alpha|numeric,
+        salesman_user=<user id> or legacy salesman=<sales area number>.
+        """
+        from .summary_reports import credit_limit_warning
+
         try:
-            limit = int(request.query_params.get("limit", 10))
-            sort_by = request.query_params.get("sort_by", "balance")
+            salesman = request.query_params.get("salesman") or None
+            if salesman is not None and not salesman.isdigit():
+                raise ValueError("salesman must be a sales area number")
+            salesman_user = request.query_params.get("salesman_user") or None
+            if salesman_user is not None and not salesman_user.isdigit():
+                raise ValueError("salesman_user must be a user id")
+            data = credit_limit_warning(
+                self.get_queryset(),
+                basis=request.query_params.get("basis", "limit"),
+                sort=request.query_params.get("sort", "alpha"),
+                salesman=salesman,
+                salesman_user=salesman_user,
+            )
+            return Response(data)
+        except ValueError as e:
+            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-            debtors = self.get_queryset()
+    @action(detail=False, methods=["get"], url_path="account-performance")
+    def account_performance_report(self, request):
+        """
+        Account Performance. ?type=
+          sales_gp   report_date, salesmen=<comma list of 'u:<id>' / 'a:<area>'
+                     / 'none'> (blank = all), start_account, stop_account,
+                     skip_zero_mtd
+          ytd_sales  report_date, ignore_inactive, salesman_user=<user id> or
+                     legacy salesman=<sales area number>
+        """
+        from . import account_performance as ap
+        from .summary_reports import _filter_salesman
 
-            if sort_by == "balance":
-                debtors = debtors.order_by("-dcrnt")[:limit]
-            elif sort_by == "overdue":
-                debtors = debtors.annotate(
-                    overdue=F("d30")
-                    + F("d60")
-                    + F("d90")
-                    + F("d120")
-                    + F("d150")
-                    + F("d180")
-                ).order_by("-overdue")[:limit]
+        try:
+            kind = request.query_params.get("type", "sales_gp")
+            report_date = self._parse_date_param(request, "report_date") or date.today()
+            if kind == "sales_gp":
+                raw = request.query_params.get("salesmen") or ""
+                keys = [("" if k == "none" else k) for k in raw.split(",") if k] or None
+                bounds = {}
+                for name in ("start_account", "stop_account"):
+                    value = request.query_params.get(name) or None
+                    if value is not None and not value.isdigit():
+                        raise ValueError(f"{name} must be an account number")
+                    bounds[name] = int(value) if value else None
+                data = ap.sales_gp_report(
+                    self.get_queryset(),
+                    report_date,
+                    salesman_keys=keys,
+                    start_dno=bounds["start_account"],
+                    stop_dno=bounds["stop_account"],
+                    skip_zero_mtd=self._yes(request, "skip_zero_mtd", False),
+                )
+            elif kind == "ytd_sales":
+                salesman = request.query_params.get("salesman") or None
+                if salesman is not None and not salesman.isdigit():
+                    raise ValueError("salesman must be a sales area number")
+                salesman_user = request.query_params.get("salesman_user") or None
+                if salesman_user is not None and not salesman_user.isdigit():
+                    raise ValueError("salesman_user must be a user id")
+                data = ap.ytd_sales_report(
+                    _filter_salesman(self.get_queryset(), salesman, salesman_user),
+                    report_date,
+                    ignore_inactive=self._yes(request, "ignore_inactive", True),
+                )
             else:
-                debtors = debtors.order_by("-dsalesy")[:limit]
+                raise ValueError("type must be 'sales_gp' or 'ytd_sales'")
+            return Response(data)
+        except ValueError as e:
+            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-            results = [
-                {
-                    "id": d.id,
-                    "customer_number": d.dno,
-                    "name": d.dname,
-                    "balance_current": float(d.dcrnt),
-                    "total_balance": float(d.total_balance),
-                    "overdue_balance": float(d.overdue_balance),
-                    "credit_limit": float(d.dclimit),
-                }
-                for d in debtors
-            ]
+    @action(detail=False, methods=["get"], url_path="items-sold")
+    def items_sold_report(self, request):
+        """
+        Items Sold (account sales). account=<account number> (blank = all). ?type=
+          mtd      start_date, end_date, start_dept, end_dept (numbers),
+                   start_supplier, end_supplier (supplier numbers),
+                   sort=supplier|department|qty|value|profit
+          history  report_date, months=3|12
+        """
+        from . import items_sold
+        from .summary_reports import _salesman_of, salesmen_for_debtors
 
-            return Response(results)
-        except Exception as e:
+        try:
+            kind = request.query_params.get("type", "mtd")
+            debtor = None
+            account = request.query_params.get("account")
+            if account:
+                debtor = self.get_queryset().filter(dno=account).first() if account.isdigit() else None
+                if debtor is None:
+                    raise ValueError(f"Account {account} not found")
+            debtor_id = debtor.id if debtor else None
+
+            if kind == "mtd":
+                start = self._parse_date_param(request, "start_date")
+                end = self._parse_date_param(request, "end_date")
+                if not start or not end:
+                    raise ValueError("start_date and end_date are required")
+                if start > end:
+                    raise ValueError("start_date must be on or before end_date")
+
+                def dept(name):
+                    value = request.query_params.get(name) or None
+                    if value is not None and not value.isdigit():
+                        raise ValueError(f"{name} must be a department number")
+                    return int(value) if value else None
+
+                data = items_sold.mtd_report(
+                    start,
+                    end,
+                    debtor_id=debtor_id,
+                    start_dept=dept("start_dept"),
+                    end_dept=dept("end_dept"),
+                    start_supplier=request.query_params.get("start_supplier") or None,
+                    end_supplier=request.query_params.get("end_supplier") or None,
+                    sort=request.query_params.get("sort", "department"),
+                )
+            elif kind == "history":
+                months = request.query_params.get("months", "3")
+                if months not in ("3", "12"):
+                    raise ValueError("months must be 3 or 12")
+                data = items_sold.history_report(
+                    self._parse_date_param(request, "report_date") or date.today(),
+                    months=int(months),
+                    debtor_id=debtor_id,
+                )
+            else:
+                raise ValueError("type must be 'mtd' or 'history'")
+
+            if debtor:
+                area_names = {s["number"]: s["name"] for s in salesmen_for_debtors(self.get_queryset())}
+                data["account"] = {"dno": debtor.dno, "name": debtor.dname, "salesman": _salesman_of(debtor, area_names)[1]}
+            else:
+                data["account"] = None
+            return Response(data)
+        except ValueError as e:
+            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=["get"], url_path="address-labels")
+    def address_labels(self, request):
+        """
+        Address labels. Params: sort=alpha|numeric, salesmen=<comma list of
+        'u:<id>' / 'a:<area>' / 'none'> (blank = all), start_account,
+        stop_account (account numbers, in the chosen order).
+        """
+        from .summary_reports import address_labels
+
+        try:
+            raw = request.query_params.get("salesmen") or ""
+            keys = [("" if k == "none" else k) for k in raw.split(",") if k] or None
+            bounds = {}
+            for name in ("start_account", "stop_account"):
+                value = request.query_params.get(name) or None
+                if value is not None and not value.isdigit():
+                    raise ValueError(f"{name} must be an account number")
+                bounds[name] = int(value) if value else None
+            labels = address_labels(
+                self.get_queryset(),
+                sort=request.query_params.get("sort", "alpha"),
+                salesman_keys=keys,
+                start_dno=bounds["start_account"],
+                stop_dno=bounds["stop_account"],
+            )
+            return Response({"count": len(labels), "labels": labels})
+        except ValueError as e:
+            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=["get"], url_path="area-user-report")
+    def area_user_report(self, request):
+        """
+        Area/User report. ?type=
+          ytd         report_date, include_zero
+          detailed    start_date, end_date, start_user, end_user (usernames),
+                      mode=detailed|totals, by_dept, values=cash|account|both,
+                      supplier=<id>
+          masterfile  salesmen=<comma list of 'u:<id>' / 'a:<area>' /
+                      'none'> (blank = all)
+        """
+        from . import area_user_report as au
+        from .summary_reports import salesman_users
+
+        try:
+            kind = request.query_params.get("type", "ytd")
+            if kind == "ytd":
+                report_date = self._parse_date_param(request, "report_date") or date.today()
+                include_zero = self._yes(request, "include_zero", False)
+                usernames = (
+                    [u["username"] for u in salesman_users(self.get_queryset(), request.user)]
+                    if include_zero
+                    else []
+                )
+                data = au.ytd_report(report_date, include_zero=include_zero, all_usernames=usernames)
+            elif kind == "detailed":
+                start = self._parse_date_param(request, "start_date")
+                end = self._parse_date_param(request, "end_date")
+                if not start or not end:
+                    raise ValueError("start_date and end_date are required")
+                if start > end:
+                    raise ValueError("start_date must be on or before end_date")
+                supplier = request.query_params.get("supplier") or None
+                if supplier is not None and not supplier.isdigit():
+                    raise ValueError("supplier must be a supplier id")
+                data = au.detailed_report(
+                    start,
+                    end,
+                    start_user=request.query_params.get("start_user") or None,
+                    end_user=request.query_params.get("end_user") or None,
+                    mode=request.query_params.get("mode", "detailed"),
+                    by_dept=self._yes(request, "by_dept", False),
+                    values=request.query_params.get("values", "both"),
+                    supplier_id=int(supplier) if supplier else None,
+                )
+            elif kind == "masterfile":
+                raw = request.query_params.get("salesmen") or ""
+                keys = [("" if k == "none" else k) for k in raw.split(",") if k] or None
+                data = au.masterfile_report(self.get_queryset(), keys=keys)
+            else:
+                raise ValueError("type must be ytd, detailed or masterfile")
+            return Response(data)
+        except ValueError as e:
+            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=["get"], url_path="transactions-report")
+    def transactions_report(self, request):
+        """
+        Transactions report. Params: start_date, end_date (required),
+        mode=detailed|totals, kinds=<comma list of transactions_report
+        KIND_KEYS> (blank = all).
+        """
+        from .transactions_report import KIND_KEYS, transactions_report
+
+        try:
+            start = self._parse_date_param(request, "start_date")
+            end = self._parse_date_param(request, "end_date")
+            if not start or not end:
+                raise ValueError("start_date and end_date are required")
+            if start > end:
+                raise ValueError("start_date must be on or before end_date")
+            kinds = [k for k in (request.query_params.get("kinds") or "").split(",") if k]
+            unknown = [k for k in kinds if k not in KIND_KEYS]
+            if unknown:
+                raise ValueError("Unknown transaction kind: " + ", ".join(unknown))
+            data = transactions_report(
+                self.get_queryset(), start, end, kinds=kinds, mode=request.query_params.get("mode", "detailed")
+            )
+            return Response(data)
+        except ValueError as e:
+            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=["get"], url_path="department-analysis")
+    def department_analysis(self, request):
+        """
+        Department Analysis report. ?type=
+          current       report_date, include_zero, include_vat, start_dept
+                        (month to the report date)
+          ytd           report_date, include_zero (Jan to the report month)
+          detailed      report_date, start_dept, end_dept,
+                        mode=detailed|totals, account=<account number>
+          cash_account  start_date, end_date, include_qty
+        """
+        from . import department_analysis as da
+
+        try:
+            kind = request.query_params.get("type", "current")
+            report_date = self._parse_date_param(request, "report_date") or date.today()
+
+            def dept(name):
+                raw = request.query_params.get(name)
+                if raw in (None, ""):
+                    return None
+                if not raw.isdigit():
+                    raise ValueError(f"{name} must be a department number")
+                return int(raw)
+
+            if kind == "current":
+                data = da.current_report(
+                    report_date,
+                    include_zero=self._yes(request, "include_zero", False),
+                    include_vat=self._yes(request, "include_vat", False),
+                    start_dept=dept("start_dept"),
+                )
+            elif kind == "ytd":
+                data = da.ytd_report(report_date, include_zero=self._yes(request, "include_zero", False))
+            elif kind == "detailed":
+                mode = request.query_params.get("mode", "detailed")
+                if mode not in ("detailed", "totals"):
+                    raise ValueError("mode must be 'detailed' or 'totals'")
+                debtor_id = None
+                account = request.query_params.get("account")
+                if account:
+                    debtor = self.get_queryset().filter(dno=account).first() if account.isdigit() else None
+                    if debtor is None:
+                        raise ValueError(f"Account {account} not found")
+                    debtor_id = debtor.id
+                data = da.detailed_report(
+                    report_date,
+                    start_dept=dept("start_dept"),
+                    end_dept=dept("end_dept"),
+                    mode=mode,
+                    debtor_id=debtor_id,
+                )
+            elif kind == "cash_account":
+                start = self._parse_date_param(request, "start_date")
+                end = self._parse_date_param(request, "end_date")
+                if not start or not end:
+                    raise ValueError("start_date and end_date are required")
+                if start > end:
+                    raise ValueError("start_date must be on or before end_date")
+                data = da.cash_account_report(start, end, include_qty=self._yes(request, "include_qty", False))
+            else:
+                raise ValueError("type must be current, ytd, detailed or cash_account")
+            return Response(data)
+        except ValueError as e:
+            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
+    @action(detail=False, methods=["get"], url_path="account-details")
+    def account_details(self, request):
+        """
+        Account Details report. Params: address=postal|delivery|both|none
+        (default both), sort=alpha|numeric (default alpha),
+        credit_limit=yes|no (default yes), by_salesman=yes|no (default no),
+        salesman_user=<user id> or legacy salesman=<sales area number>
+        limits the report to one salesman.
+        """
+        from .summary_reports import account_details_report
+
+        try:
+            salesman = request.query_params.get("salesman") or None
+            if salesman is not None and not salesman.isdigit():
+                raise ValueError("salesman must be a sales area number")
+            salesman_user = request.query_params.get("salesman_user") or None
+            if salesman_user is not None and not salesman_user.isdigit():
+                raise ValueError("salesman_user must be a user id")
+            data = account_details_report(
+                self.get_queryset(),
+                address=request.query_params.get("address", "both"),
+                sort=request.query_params.get("sort", "alpha"),
+                include_credit_limit=self._yes(request, "credit_limit", True),
+                by_salesman=self._yes(request, "by_salesman", False),
+                salesman=salesman,
+                salesman_user=salesman_user,
+            )
+            return Response(data)
+        except ValueError as e:
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    # ---- Total Debtors Summary enquiry ----
+
+    @staticmethod
+    def _parse_date_param(request, name):
+        value = request.query_params.get(name)
+        if not value:
+            return None
+        return date.fromisoformat(value)
+
+    @staticmethod
+    def _yes(request, name, default):
+        value = request.query_params.get(name)
+        if value is None or value == "":
+            return default
+        return value.strip().lower() in ("1", "true", "yes", "y")
+
+    @action(detail=False, methods=["get"], url_path="summary/weekly")
+    def summary_weekly(self, request):
+        """
+        Weekly age analysis. Params: as_of (YYYY-MM-DD, default today),
+        sort=alpha|numeric, include_no_transactions=yes|no,
+        salesman_user=<user id> or legacy salesman=<sales area number>
+        (both optional) limits the report to one salesman.
+        """
+        from .summary_reports import weekly_age_analysis
+
+        try:
+            sort = request.query_params.get("sort", "alpha")
+            if sort not in ("alpha", "numeric"):
+                raise ValueError("sort must be 'alpha' or 'numeric'")
+            salesman = request.query_params.get("salesman") or None
+            if salesman is not None and not salesman.isdigit():
+                raise ValueError("salesman must be a sales area number")
+            salesman_user = request.query_params.get("salesman_user") or None
+            if salesman_user is not None and not salesman_user.isdigit():
+                raise ValueError("salesman_user must be a user id")
+            data = weekly_age_analysis(
+                self.get_queryset(),
+                as_of=self._parse_date_param(request, "as_of"),
+                sort=sort,
+                include_no_transactions=self._yes(request, "include_no_transactions", True),
+                salesman=salesman,
+                salesman_user=salesman_user,
+            )
+            return Response(data)
+        except ValueError as e:
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    @action(detail=False, methods=["get"], url_path="summary/monthly")
+    def summary_monthly(self, request):
+        """
+        Monthly age analysis. Params: sort=alpha|numeric|value,
+        skip_zero=yes|no, salesman_user=<user id> or legacy
+        salesman=<sales area number> (both optional).
+        """
+        from .summary_reports import monthly_age_analysis
+
+        try:
+            sort = request.query_params.get("sort", "alpha")
+            if sort not in ("alpha", "numeric", "value"):
+                raise ValueError("sort must be 'alpha', 'numeric' or 'value'")
+            salesman = request.query_params.get("salesman") or None
+            if salesman is not None and not salesman.isdigit():
+                raise ValueError("salesman must be a sales area number")
+            salesman_user = request.query_params.get("salesman_user") or None
+            if salesman_user is not None and not salesman_user.isdigit():
+                raise ValueError("salesman_user must be a user id")
+            data = monthly_age_analysis(
+                self.get_queryset(),
+                sort=sort,
+                skip_zero=self._yes(request, "skip_zero", False),
+                salesman=salesman,
+                salesman_user=salesman_user,
+            )
+            return Response(data)
+        except ValueError as e:
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+    @action(detail=False, methods=["get"], url_path="salesman-users")
+    def salesman_users(self, request):
+        """Active users of this tenant that can be allocated as salesmen."""
+        from .summary_reports import salesman_users
+
+        return Response(salesman_users(self.get_queryset(), request.user))
+
+    @action(detail=False, methods=["get"], url_path="summary/salesmen")
+    def summary_salesmen(self, request):
+        """Salesmen (DAREA numbers) available to filter the monthly summary."""
+        from .summary_reports import salesmen_for_debtors
+
+        return Response(salesmen_for_debtors(self.get_queryset()))
+
+    @action(detail=False, methods=["get"], url_path="summary/control")
+    def summary_control(self, request):
+        """
+        Control enquiry. Params: start_date, end_date (YYYY-MM-DD; default
+        first of the current month to today).
+        """
+        from .summary_reports import control_enquiry
+
+        try:
+            start_date = self._parse_date_param(request, "start_date")
+            end_date = self._parse_date_param(request, "end_date")
+            if start_date and end_date and start_date > end_date:
+                raise ValueError("start_date must be on or before end_date")
+            data = control_enquiry(self.get_queryset(), start_date=start_date, end_date=end_date)
+            return Response(data)
+        except ValueError as e:
             return Response(
                 {"status": "error", "message": str(e)},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -482,7 +951,7 @@ class DebtorViewSet(
             )
 
     @action(detail=True, methods=["post"])
-    def convert_category(self, request, pk=None):
+    def convert_category(self, request, dno=None):
         """
         Convert debtor to a different account category (Open Item <-> BBF).
         See DebtorService.convert_account_category for the Debtopen
@@ -517,7 +986,7 @@ class DebtorViewSet(
             return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     @action(detail=True, methods=["get"], url_path="age_analysis")
-    def age_analysis_detail(self, request, pk=None):
+    def age_analysis_detail(self, request, dno=None):
         """Get the aged-balance breakdown for a single debtor."""
         try:
             debtor = self.get_object()
@@ -559,7 +1028,7 @@ class DebtorViewSet(
             )
 
     @action(detail=True, methods=["get"])
-    def statement(self, request, pk=None):
+    def statement(self, request, dno=None):
         """Get a debtor statement for a period (opening/closing balance + transactions)."""
         try:
             debtor = self.get_object()
@@ -569,9 +1038,23 @@ class DebtorViewSet(
             statement_data = DebtorService.get_debtor_statement(
                 debtor, start_date=start_date, end_date=end_date
             )
-            statement_data["transactions"] = DebtorTransactionSerializer(
-                statement_data["transactions"], many=True
-            ).data
+            # ?output=html returns the printable statement (same markup that
+            # email_statement sends). Not ?format= — DRF reserves that for
+            # renderer negotiation and would 404 on an unknown format.
+            if request.query_params.get("output") == "html":
+                html = DebtorService.render_statement_html(
+                    statement_data, tenant=getattr(request, "tenant", None)
+                )
+                return HttpResponse(html, content_type="text/html; charset=utf-8")
+            from .services import statement_amount
+
+            txns = statement_data["transactions"]
+            serialized = DebtorTransactionSerializer(txns, many=True).data
+            # `amount` is the line's effect on the balance (credits
+            # negative), whatever sign the row was stored with.
+            for row, txn in zip(serialized, txns):
+                row["amount"] = statement_amount(txn.transaction_type, txn.total_amount)
+            statement_data["transactions"] = serialized
             statement_data["debtor"] = DebtorListSerializer(debtor).data
             return Response(statement_data)
         except Exception as e:
@@ -580,43 +1063,161 @@ class DebtorViewSet(
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    @action(detail=True, methods=["get"])
-    def sales_history(self, request, pk=None):
-        """Get sales history for a debtor."""
+    @action(detail=False, methods=["post"], url_path="statements/run")
+    def statements_run(self, request):
+        """
+        Current-period statement run for many accounts.
+
+        mode: "preview" (list the accounts, default), "print" (one HTML page
+        with every statement) or "email" (send each account its statement).
+        Options: see statements.parse_options - period (YYYY-MM),
+        statement_date, layout pdf|standard, output_format bbf|open_item,
+        accounts all|exclude_zero|exclude_zero_negative, sort alpha|numeric,
+        salesman / salesman_user, dno_from, dno_to, start_at, bypass_email,
+        only_with_email, include_cod_zero, dnos (explicit accounts),
+        remittance, footer, address postal|delivery.
+        """
+        from . import statements
+
+        mode = request.data.get("mode") or "preview"
+        if mode not in ("preview", "print", "email"):
+            return Response({"error": "mode must be preview, print or email"}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            debtor = self.get_object()
+            opts = statements.parse_options(request.data)
+            tenant = getattr(request, "tenant", None)
+            qs = self.get_queryset()
+            if mode == "print":
+                html, _ = statements.print_statements(qs, opts, tenant)
+                return HttpResponse(html, content_type="text/html; charset=utf-8")
+            if mode == "email":
+                return Response(statements.email_statements(qs, opts, tenant))
+            start, end = statements.period_bounds(opts.period)
+            accounts = statements.select_accounts(qs, opts)
+        except ValueError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response(
+            {
+                "start_date": start,
+                "end_date": end,
+                "count": len(accounts),
+                "accounts": [
+                    {
+                        "dno": d.dno,
+                        "name": d.dname,
+                        "email": d.email,
+                        "salesman": d.salesman_name or (str(d.darea) if d.darea is not None else ""),
+                        "amount_due": amount,
+                    }
+                    for d, amount in accounts
+                ],
+            }
+        )
 
-            start_date = request.query_params.get("start_date")
-            end_date = request.query_params.get("end_date")
+    @action(detail=True, methods=["post"])
+    def email_statement(self, request, dno=None):
+        """
+        Email a debtor statement for a period.
 
-            # FIX: use correct FK and field names
-            transactions = DebtorTransaction.objects.filter(debtor=debtor)
+        Body: start_date, end_date (YYYY-MM-DD), recipient_email (optional —
+        defaults to the debtor's email on file), message (optional note shown
+        above the statement).
+        """
+        from django.conf import settings
+        from django.core.mail import EmailMultiAlternatives
+        from django.core.validators import validate_email
+        from django.core.exceptions import ValidationError as DjangoValidationError
+        from django.utils.html import strip_tags
 
-            if start_date:
-                transactions = transactions.filter(transaction_date__gte=start_date)
-            if end_date:
-                transactions = transactions.filter(transaction_date__lte=end_date)
-
-            monthly_sales = (
-                transactions.filter(transaction_type__in=["IN", "CS"])
-                .annotate(month=TruncMonth("transaction_date"))
-                .values("month")
-                .annotate(
-                    total_sales=Sum("total_amount"), transaction_count=Count("id")
-                )
-                .order_by("month")
+        debtor = self.get_object()
+        recipient = (request.data.get("recipient_email") or debtor.email or "").strip()
+        if not recipient:
+            return Response(
+                {"error": "This debtor has no email address on file. Enter one to send the statement."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            validate_email(recipient)
+        except DjangoValidationError:
+            return Response(
+                {"error": f"'{recipient}' is not a valid email address."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
 
-            results = [
-                {
-                    "month": item["month"].strftime("%Y-%m") if item["month"] else None,
-                    "total_sales": float(item["total_sales"] or 0),
-                    "transaction_count": item["transaction_count"],
-                }
-                for item in monthly_sales
-            ]
+        try:
+            statement_data = DebtorService.get_debtor_statement(
+                debtor,
+                start_date=request.data.get("start_date") or None,
+                end_date=request.data.get("end_date") or None,
+            )
+        except Exception as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-            return Response(results)
+        tenant = getattr(request, "tenant", None)
+        company = (
+            getattr(tenant, "company_name", "") or getattr(tenant, "name", "") or ""
+        )
+        message = request.data.get("message") or (
+            f"Dear {debtor.dname},\n\nPlease find your statement below."
+            + (f"\n\nKind regards,\n{company}" if company else "")
+        )
+        html = DebtorService.render_statement_html(
+            statement_data, tenant=tenant, message=message
+        )
+        end_date = statement_data["end_date"]
+        end_label = end_date if isinstance(end_date, str) else end_date.strftime("%d/%m/%Y")
+        subject = f"Statement for account {debtor.dno} as at {end_label}"
+        if company:
+            subject = f"{company} - {subject}"
+
+        sender_email = getattr(tenant, "email", "") or settings.DEFAULT_FROM_EMAIL
+        from_email = f"{company} <{sender_email}>" if company else sender_email
+
+        try:
+            email = EmailMultiAlternatives(
+                subject=subject,
+                body=strip_tags(html),
+                from_email=from_email,
+                to=[recipient],
+            )
+            email.attach_alternative(html, "text/html")
+            email.send(fail_silently=False)
+        except Exception as e:
+            logger.error(
+                f"[DebtorStatement] Failed to email statement for {debtor.dno}: {e}",
+                exc_info=True,
+            )
+            return Response(
+                {"error": f"Failed to send email: {e}"},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+
+        return Response(
+            {"success": True, "message": f"Statement emailed to {recipient}", "recipient": recipient}
+        )
+
+    @action(detail=True, methods=["get"], url_path="sales-history")
+    def sales_history(self, request, dno=None):
+        """
+        Account Sales History: one row per item line sold to this debtor,
+        with transaction type (Invoice / Cash Sale / Credit Note ...),
+        transaction number, stock code and department.
+        """
+        from .sales_history import account_sales_history
+
+        try:
+            debtor = self.get_object()
+            rows = account_sales_history(
+                debtor,
+                start_date=request.query_params.get("start_date") or None,
+                end_date=request.query_params.get("end_date") or None,
+            )
+            return Response(
+                {
+                    "account_number": debtor.dno,
+                    "account_name": debtor.dname,
+                    "sales_transactions": rows,
+                }
+            )
         except Exception as e:
             return Response(
                 {"status": "error", "message": str(e)},

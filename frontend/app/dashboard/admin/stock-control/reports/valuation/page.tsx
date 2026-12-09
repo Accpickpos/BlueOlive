@@ -7,6 +7,8 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Loader, ArrowLeft, DollarSign } from 'lucide-react';
 import Link from 'next/link';
+import { ReportActions } from '@/components/reports/ReportActions';
+import { fmtMoney, fmtNum, type ReportDocument } from '@/lib/reportExport';
 
 export default function StockValuationReportPage() {
   const [codeFrom, setCodeFrom] = useState('');
@@ -23,9 +25,28 @@ export default function StockValuationReportPage() {
     staleTime: 30 * 1000,
   });
 
+
+  const getReport = (): ReportDocument => ({
+    title: 'Stock Valuation Report',
+    fileName: `stock-valuation-${costBasis}`,
+    filters: [
+      ['Cost basis', costBasis === 'last' ? 'Last cost' : 'Average cost'],
+      ['Code range', `${codeFrom || 'start'} to ${codeTo || 'end'}`],
+    ],
+    summary: [['Items', String(data?.items.length ?? 0)], ['Total stock value', fmtMoney(data?.total_value)]],
+    columns: [
+      { label: 'Stock Code' }, { label: 'Description' }, { label: 'Department' }, { label: 'Qty on Hand', align: 'right' },
+      { label: 'Unit Cost', align: 'right' }, { label: 'Value', align: 'right' },
+    ],
+    rows: (data?.items || []).map((i) => [
+      i.stock_code, i.description, i.department_name ?? '', fmtNum(i.quantity_on_hand), fmtMoney(i.unit_cost), fmtMoney(i.value),
+    ]),
+    totals: ['TOTAL', '', '', '', '', fmtMoney(data?.total_value)],
+  });
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center gap-4">
         <Link href="/dashboard/admin/stock-control/reports">
           <Button variant="outline" size="sm">
             <ArrowLeft className="w-4 h-4 mr-2" />
@@ -36,6 +57,7 @@ export default function StockValuationReportPage() {
           <h1 className="text-3xl font-bold">Stock Valuation Report</h1>
           <p className="text-gray-600 mt-1">Parameterized valuation by code range and cost basis</p>
         </div>
+        <ReportActions className="ml-auto" getReport={getReport} disabled={!data?.items?.length} />
       </div>
 
       <Card className="p-6">

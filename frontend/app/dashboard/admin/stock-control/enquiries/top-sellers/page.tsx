@@ -2,99 +2,199 @@
 
 import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { stockControlApi } from '@/lib/stockControlApi';
+import { Loader, Trophy } from 'lucide-react';
 import { Card } from '@/components/ui/card';
-import { Button } from '@/components/ui/button';
-import { Loader, ArrowLeft, Trophy } from 'lucide-react';
-import Link from 'next/link';
+import { stockControlApi } from '@/lib/stockControlApi';
+import {
+  DateRangeFields,
+  DepartmentSelect,
+  EnquiryHeader,
+  Field,
+  SupplierSelect,
+  Toggle,
+  money,
+  pct,
+  qty,
+  td,
+  th,
+  toNum,
+} from '@/components/stock-control/enquiries/EnquiryKit';
 
+type Period = 'day' | 'month' | 'year' | 'custom';
+type Scope = 'all' | 'department' | 'supplier';
+
+const iso = (d: Date) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
+function periodRange(period: Period, from: string, to: string) {
+  const now = new Date();
+  if (period === 'day') return { date_from: iso(now), date_to: iso(now) };
+  if (period === 'month') return { date_from: iso(new Date(now.getFullYear(), now.getMonth(), 1)), date_to: iso(now) };
+  if (period === 'year') return { date_from: iso(new Date(now.getFullYear(), 0, 1)), date_to: iso(now) };
+  return { date_from: from || undefined, date_to: to || undefined };
+}
+
+/** Manual §3.3 [3311.htm] — Top Sellers. */
 export default function TopSellersPage() {
+  const [period, setPeriod] = useState<Period>('month');
+  const [by, setBy] = useState<'quantity' | 'value'>('value');
+  const [scope, setScope] = useState<Scope>('all');
+  const [department, setDepartment] = useState('');
+  const [supplier, setSupplier] = useState('');
+  const [showQoh, setShowQoh] = useState(false);
   const [dateFrom, setDateFrom] = useState('');
   const [dateTo, setDateTo] = useState('');
   const [limit, setLimit] = useState(20);
 
-  const { data: rows, isLoading } = useQuery({
-    queryKey: ['top-sellers', dateFrom, dateTo, limit],
+  const range = periodRange(period, dateFrom, dateTo);
+
+  const { data: rows = [], isLoading } = useQuery({
+    queryKey: ['top-sellers', range.date_from, range.date_to, by, scope, department, supplier, limit],
     queryFn: () =>
       stockControlApi.enquiries.topSellers({
-        date_from: dateFrom || undefined,
-        date_to: dateTo || undefined,
+        ...range,
+        by,
         limit,
+        department: scope === 'department' && department ? Number(department) : undefined,
+        item_supplier: scope === 'supplier' && supplier ? Number(supplier) : undefined,
       }),
     staleTime: 30 * 1000,
   });
 
+  const totalValue = rows.reduce((s, r) => s + toNum(r.total_value), 0);
+  const totalProfit = rows.reduce((s, r) => s + toNum(r.gross_profit), 0);
+  const totalQty = rows.reduce((s, r) => s + toNum(r.total_quantity), 0);
+
   return (
     <div className="space-y-6">
-      <div className="flex items-center gap-4">
-        <Link href="/dashboard/admin/stock-control/enquiries">
-          <Button variant="outline" size="sm">
-            <ArrowLeft className="w-4 h-4 mr-2" />
-            Back
-          </Button>
-        </Link>
-        <div>
-          <h1 className="text-3xl font-bold">Top Sellers</h1>
-          <p className="text-gray-600 mt-1">Best-selling items by quantity</p>
-        </div>
-      </div>
+      <EnquiryHeader title="Top Sellers" subtitle="Best-selling stock items in descending order" />
 
-      <Card className="p-4">
+      <Card className="p-4 space-y-4">
         <div className="flex flex-wrap items-end gap-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">From</label>
-            <input type="date" value={dateFrom} onChange={(e) => setDateFrom(e.target.value)} className="px-3 py-2 border rounded-lg" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">To</label>
-            <input type="date" value={dateTo} onChange={(e) => setDateTo(e.target.value)} className="px-3 py-2 border rounded-lg" />
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">Show Top</label>
-            <select value={limit} onChange={(e) => setLimit(Number(e.target.value))} className="px-3 py-2 border rounded-lg">
-              <option value={10}>10</option>
-              <option value={20}>20</option>
-              <option value={50}>50</option>
-              <option value={100}>100</option>
+          <Field label="Period">
+            <Toggle
+              value={period}
+              onChange={setPeriod}
+              options={[
+                { value: 'day', label: 'Day' },
+                { value: 'month', label: 'Month' },
+                { value: 'year', label: 'Year' },
+                { value: 'custom', label: 'Custom' },
+              ]}
+            />
+          </Field>
+          {period === 'custom' && (
+            <DateRangeFields
+              from={dateFrom}
+              to={dateTo}
+              onChange={(f, t) => {
+                setDateFrom(f);
+                setDateTo(t);
+              }}
+            />
+          )}
+          <Field label="Rank by">
+            <Toggle
+              value={by}
+              onChange={setBy}
+              options={[
+                { value: 'value', label: 'Value' },
+                { value: 'quantity', label: 'Quantity' },
+              ]}
+            />
+          </Field>
+          <Field label="Show Top">
+            <select value={limit} onChange={(e) => setLimit(Number(e.target.value))} className="px-3 py-2 border rounded-lg bg-white">
+              {[10, 20, 50, 100].map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
             </select>
-          </div>
+          </Field>
+        </div>
+        <div className="flex flex-wrap items-end gap-4">
+          <Field label="Items">
+            <Toggle
+              value={scope}
+              onChange={setScope}
+              options={[
+                { value: 'all', label: 'All items' },
+                { value: 'department', label: 'Department' },
+                { value: 'supplier', label: 'Supplier' },
+              ]}
+            />
+          </Field>
+          {scope === 'department' && <DepartmentSelect value={department} onChange={setDepartment} />}
+          {scope === 'supplier' && <SupplierSelect value={supplier} onChange={setSupplier} />}
+          <label className="flex items-center gap-2 text-sm text-gray-700 pb-2">
+            <input type="checkbox" checked={showQoh} onChange={(e) => setShowQoh(e.target.checked)} />
+            Show quantity on hand
+          </label>
         </div>
       </Card>
 
       <Card className="p-6">
         <h2 className="text-xl font-semibold mb-4 flex items-center">
           <Trophy className="w-5 h-5 mr-2 text-amber-600" />
-          Best Sellers
+          Top {limit} by {by}
+          {range.date_from && (
+            <span className="text-sm font-normal text-gray-500 ml-2">
+              {range.date_from} to {range.date_to || 'today'}
+            </span>
+          )}
         </h2>
         {isLoading ? (
           <div className="flex items-center justify-center h-32">
             <Loader className="w-6 h-6 animate-spin text-blue-600" />
           </div>
-        ) : !rows || rows.length === 0 ? (
+        ) : rows.length === 0 ? (
           <p className="text-gray-500 text-center py-12">No sales in this period</p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full">
               <thead>
                 <tr className="border-b bg-gray-50">
-                  <th className="text-left py-3 px-4 font-medium text-gray-600">Rank</th>
-                  <th className="text-left py-3 px-4 font-medium text-gray-600">Stock Code</th>
-                  <th className="text-left py-3 px-4 font-medium text-gray-600">Description</th>
-                  <th className="text-right py-3 px-4 font-medium text-gray-600">Qty Sold</th>
-                  <th className="text-right py-3 px-4 font-medium text-gray-600">Value</th>
+                  <th className={`text-left ${th}`}>Rank</th>
+                  <th className={`text-left ${th}`}>Stock Code</th>
+                  <th className={`text-left ${th}`}>Description</th>
+                  <th className={`text-right ${th}`}>Qty Sold</th>
+                  <th className={`text-right ${th}`}>Sales Value</th>
+                  <th className={`text-right ${th}`}>Gross Profit</th>
+                  <th className={`text-right ${th}`}>GP %</th>
+                  {showQoh && <th className={`text-right ${th}`}>QOH</th>}
                 </tr>
               </thead>
               <tbody>
                 {rows.map((row, idx) => (
                   <tr key={row.stock_item_id} className="border-b hover:bg-gray-50">
-                    <td className="py-3 px-4 text-gray-500">#{idx + 1}</td>
-                    <td className="py-3 px-4 font-mono">{row.stock_item_id}</td>
-                    <td className="py-3 px-4">{row.stock_item__description}</td>
-                    <td className="py-3 px-4 text-right font-medium">{Number(row.total_quantity || 0).toFixed(2)}</td>
-                    <td className="py-3 px-4 text-right">R {Number(row.total_value || 0).toFixed(2)}</td>
+                    <td className={`${td} text-gray-500`}>#{idx + 1}</td>
+                    <td className={`${td} font-mono`}>{row.stock_item_id}</td>
+                    <td className={td}>{row.stock_item__description}</td>
+                    <td className={`text-right ${td} ${by === 'quantity' ? 'font-medium' : ''}`}>{qty(row.total_quantity)}</td>
+                    <td className={`text-right ${td} ${by === 'value' ? 'font-medium' : ''}`}>{money(row.total_value)}</td>
+                    <td className={`text-right ${td}`}>{money(row.gross_profit)}</td>
+                    <td className={`text-right ${td}`}>{pct(row.gross_profit_pct)}</td>
+                    {showQoh && (
+                      <td className={`text-right ${td} ${toNum(row.quantity_on_hand) <= 0 ? 'text-red-600' : ''}`}>
+                        {qty(row.quantity_on_hand)}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
+              <tfoot>
+                <tr className="bg-gray-100 font-bold">
+                  <td className={td} colSpan={3}>
+                    TOTAL (listed items)
+                  </td>
+                  <td className={`text-right ${td}`}>{qty(totalQty)}</td>
+                  <td className={`text-right ${td}`}>{money(totalValue)}</td>
+                  <td className={`text-right ${td}`}>{money(totalProfit)}</td>
+                  <td className={`text-right ${td}`}>{pct(totalValue ? (totalProfit / totalValue) * 100 : 0)}</td>
+                  {showQoh && <td />}
+                </tr>
+              </tfoot>
             </table>
           </div>
         )}

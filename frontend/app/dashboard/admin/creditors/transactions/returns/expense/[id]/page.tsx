@@ -9,6 +9,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function ExpenseReturnForm() {
   const router = useRouter();
@@ -18,7 +19,7 @@ export default function ExpenseReturnForm() {
 
   const [formData, setFormData] = useState({
     supplier_id: 0,
-    credit_note_date: new Date().toISOString().split('T')[0],
+    credit_note_date: toLocalISODate(),
     credit_note_number: '',
     category_id: 0,
     description: '',

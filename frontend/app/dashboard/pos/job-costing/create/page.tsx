@@ -18,6 +18,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { ArrowLeft, AlertCircle, CheckCircle, Plus, Trash2 } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface Debtor {
   id: number;
@@ -155,7 +156,7 @@ export default function CreateJobCostingPage() {
       const jobCardData = {
         job_number: jobNumber,
         debtor_account_number: formData.debtor_account_number, // Include debtor account
-        job_date: formData.start_date || new Date().toISOString().split('T')[0],
+        job_date: formData.start_date || toLocalISODate(),
         customer_name: formData.customer_name,
         description: formData.job_description,
         status: 'ACTIVE', // Backend only accepts ACTIVE, CONVERTED_TO_INVOICE, or CANCELLED

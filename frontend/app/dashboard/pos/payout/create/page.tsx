@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ArrowLeft, AlertCircle, CheckCircle } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function CreatePayoutPage() {
   const router = useRouter();
@@ -19,7 +20,7 @@ export default function CreatePayoutPage() {
   const [loading, setLoading] = useState(false);
 
   const [formData, setFormData] = useState({
-    payout_date: new Date().toISOString().split('T')[0],
+    payout_date: toLocalISODate(),
     payee: '',
     description: '',
     amount: '',

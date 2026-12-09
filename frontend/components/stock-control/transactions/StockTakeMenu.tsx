@@ -1,13 +1,14 @@
 'use client';
 
 import { useState } from 'react';
-import { ArrowLeft, FileText, Barcode, TrendingDown, Calculator, BarChart3, Wrench } from 'lucide-react';
+import { ArrowLeft, FileText, Barcode, TrendingDown, Calculator, BarChart3, Wrench, Package } from 'lucide-react';
 import PrintStockTakeForms from './stock-take/PrintStockTakeForms';
 import StockCount from './stock-take/StockCount';
 import VarianceReport from './stock-take/VarianceReport';
 import StockValuation from './stock-take/StockValuation';
 import StockTakeUpdate from './stock-take/StockTakeUpdate';
 import StockAdjustments from './stock-take/StockAdjustments';
+import StockOnHand from './stock-take/StockOnHand';
 
 interface StockTakeMenuProps {
   onBack: () => void;
@@ -19,6 +20,7 @@ type StockTakeOption =
   | 'count'
   | 'variance'
   | 'valuation'
+  | 'on-hand'
   | 'update'
   | 'adjustments';
 
@@ -132,6 +134,27 @@ export default function StockTakeMenu({ onBack }: StockTakeMenuProps) {
             </div>
           </button>
 
+          {/* Stock on Hand */}
+          <button
+            onClick={() => setCurrentOption('on-hand')}
+            className="p-6 bg-white border-2 border-gray-200 rounded-lg hover:border-blue-500 hover:shadow-lg transition text-left"
+          >
+            <div className="flex items-start gap-4">
+              <Package className="text-teal-600" size={32} />
+              <div>
+                <h3 className="text-xl font-semibold mb-2">E. Stock on Hand</h3>
+                <p className="text-gray-600 text-sm mb-3">
+                  View current system quantity on hand for all active stock items.
+                </p>
+                <ul className="text-xs text-gray-500 space-y-1">
+                  <li>• Search by code, description or department</li>
+                  <li>• Filter zero or negative stock</li>
+                  <li>• Totals and print</li>
+                </ul>
+              </div>
+            </div>
+          </button>
+
           {/* Stock Take Update */}
           <button
             onClick={() => setCurrentOption('update')}
@@ -190,6 +213,10 @@ export default function StockTakeMenu({ onBack }: StockTakeMenuProps) {
 
       {currentOption === 'valuation' && (
         <StockValuation onBack={() => setCurrentOption('menu')} />
+      )}
+
+      {currentOption === 'on-hand' && (
+        <StockOnHand onBack={() => setCurrentOption('menu')} />
       )}
 
       {currentOption === 'update' && (

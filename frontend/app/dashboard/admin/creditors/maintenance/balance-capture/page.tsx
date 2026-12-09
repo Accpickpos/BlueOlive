@@ -8,13 +8,14 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Loader, Search } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function BalanceCapturePageComponent() {
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedAccount, setSelectedAccount] = useState<CreditorAccount | null>(null);
   const [balanceData, setBalanceData] = useState({
     balance_brought_forward: 0,
-    effective_date: new Date().toISOString().split('T')[0],
+    effective_date: toLocalISODate(),
   });
 
   const { data: accounts, isLoading } = useQuery({
@@ -31,7 +32,7 @@ export default function BalanceCapturePageComponent() {
       creditorsApi.outstandingBalances.update(selectedAccount!.id, data),
     onSuccess: () => {
       setSelectedAccount(null);
-      setBalanceData({ balance_brought_forward: 0, effective_date: new Date().toISOString().split('T')[0] });
+      setBalanceData({ balance_brought_forward: 0, effective_date: toLocalISODate() });
       alert('Balance updated successfully');
     },
   });

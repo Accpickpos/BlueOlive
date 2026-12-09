@@ -29,6 +29,7 @@ import {
   printInvoice, emailInvoice,
   printReceipt, emailReceipt,
 } from '@/lib/printUtils';
+import { toLocalISODate } from '@/lib/localDate';
 
 // Per-type wiring for the "View/Print/Email" row actions on search results:
 // getFn fetches the full record (search results only carry a slim summary),
@@ -47,7 +48,7 @@ const TX_ACTIONS: Record<
   INVOICE: { getFn: (api, id) => api.getInvoice(id), printFn: printInvoice, emailFn: emailInvoice, viewPath: (id) => `/dashboard/pos/invoices/${id}` },
   RECEIPT: { getFn: (api, id) => api.getReceipt(id), printFn: printReceipt, emailFn: emailReceipt },
   CREDIT_NOTE: { getFn: (api, id) => api.getCreditNote(id), printFn: printCreditNote, emailFn: emailCreditNote },
-  LAYBYE: { getFn: (api, id) => api.getLaybye(id), printFn: printLaybye, emailFn: emailLaybye, viewPath: (id) => `/dashboard/pos/laybays/${id}` },
+  LAYBYE: { getFn: (api, id) => api.getLaybye(id), printFn: printLaybye, emailFn: emailLaybye, viewPath: (id) => `/dashboard/pos/laybyes/${id}` },
   QUOTATION: { getFn: (api, id) => api.getQuotation(id), printFn: printQuotation, emailFn: emailQuotation, viewPath: (id) => `/dashboard/pos/quotes/${id}` },
   JOB_CARD: { getFn: (api, id) => api.getJobCard(id), printFn: printJobCard, emailFn: emailJobCard },
   REPAIR: { getFn: (api, id) => api.getRepairControl(id), printFn: printRepair, emailFn: emailRepair },
@@ -78,7 +79,7 @@ interface TransactionResult {
   status: string | null;
 }
 
-const todayISO = () => new Date().toISOString().split('T')[0];
+const todayISO = () => toLocalISODate();
 
 const STATUS_CLASSES: Record<string, string> = {
   OPEN: 'bg-blue-100 text-blue-800',

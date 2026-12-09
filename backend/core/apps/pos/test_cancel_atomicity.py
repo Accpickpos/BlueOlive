@@ -61,6 +61,20 @@ class CancelCashSaleTests(TestCase):
         self.assertEqual(self.stock_item.quantity_on_hand, Decimal("10.00"))
         self.assertTrue(self.cash_sale.is_cancelled)
 
+    def test_cancel_posts_sale_return_with_value_and_cost(self):
+        """The reversal is a customer SALE_RETURN (not a supplier RETURN) so it
+        nets off the Stock Control sales enquiries."""
+        from apps.stock_control.models import StockTransaction
+
+        CashSaleService.cancel_cash_sale(self.cash_sale, reason="Customer return")
+
+        tx = StockTransaction.objects.get(stock_item=self.stock_item)
+        self.assertEqual(tx.transaction_type, "SALE_RETURN")
+        self.assertEqual(tx.quantity_in, Decimal("2.00"))
+        self.assertEqual(tx.value, Decimal("300.00"))
+        self.assertEqual(tx.unit_cost, Decimal("100.00"))  # item cost fallback
+        self.assertEqual(tx.department, self.department)
+
     def test_cancel_is_idempotent_guard(self):
         CashSaleService.cancel_cash_sale(self.cash_sale, reason="Customer return")
 

@@ -649,6 +649,17 @@ class SubscriptionPlanViewSet(viewsets.ModelViewSet):
     # normal per-user rate via UserRateThrottle.
     throttle_classes = [PublicReadThrottle, UserRateThrottle]
 
+    def get_authenticators(self):
+        # Reads are public and never use request.user, so don't authenticate
+        # them at all. Otherwise a stale-but-signed JWT cookie (e.g. for a
+        # tenant/user that no longer exists after a DB reset) makes
+        # TenantJWTAuthentication raise 401 before AllowAny-style permissions
+        # are even consulted, breaking the public pricing/signup pages.
+        request = getattr(self, "request", None)
+        if request is not None and request.method in ("GET", "HEAD", "OPTIONS"):
+            return []
+        return super().get_authenticators()
+
     def get_queryset(self):
         queryset = SubscriptionPlan.objects.all()
         # Filter by active status

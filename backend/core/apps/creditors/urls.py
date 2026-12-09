@@ -12,10 +12,14 @@ from .reports_enquiries import (
     expense_category_totals_enquiry,
     expense_tax_report,
     individual_account_enquiry,
+    individual_purchase_history,
+    individual_statement,
     monthly_expense_details_enquiry,
     payouts_report,
     purchase_history_enquiry,
     remittance_advices_report,
+    summary_age_analysis_enquiry,
+    summary_control_enquiry,
     transaction_scroll_enquiry,
     transactions_report,
 )
@@ -173,6 +177,26 @@ enquiries_urls = [
         "enquiries/individual_account/",
         individual_account_enquiry,
         name="creditors-enquiry-individual-account",
+    ),
+    path(
+        "enquiries/individual_account/purchase_history/",
+        individual_purchase_history,
+        name="creditors-enquiry-individual-purchase-history",
+    ),
+    path(
+        "enquiries/individual_account/statement/",
+        individual_statement,
+        name="creditors-enquiry-individual-statement",
+    ),
+    path(
+        "enquiries/summary/age_analysis/",
+        summary_age_analysis_enquiry,
+        name="creditors-enquiry-summary-age-analysis",
+    ),
+    path(
+        "enquiries/summary/control/",
+        summary_control_enquiry,
+        name="creditors-enquiry-summary-control",
     ),
     path(
         "expense-categories/",

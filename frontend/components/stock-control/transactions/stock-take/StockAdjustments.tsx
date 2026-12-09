@@ -75,7 +75,7 @@ export default function StockAdjustments({ onBack }: StockAdjustmentsProps) {
 
   const handleSelectItem = (item: any) => {
     setSelectedStockCode(item.stock_code);
-    setNewQuantity(item.quantity_on_hand);
+    setNewQuantity(Number(item.quantity_on_hand) || 0);
     setSearchTerm(item.stock_code);
     setShowItemsList(false);
   };
@@ -166,7 +166,7 @@ export default function StockAdjustments({ onBack }: StockAdjustmentsProps) {
                     >
                       <p className="font-medium">{item.stock_code}</p>
                       <p className="text-sm text-gray-600">{item.description}</p>
-                      <p className="text-xs text-gray-500">Current: {item.quantity_on_hand.toFixed(2)}</p>
+                      <p className="text-xs text-gray-500">Current: {Number(item.quantity_on_hand || 0).toFixed(2)}</p>
                     </div>
                   ))}
                 </div>

@@ -17,6 +17,7 @@ vi.mock('@/lib/posApi', () => ({
 vi.mock('next/navigation', () => ({
   useRouter: () => ({ push: mockPush }),
   useParams: () => ({ id: '1' }),
+  useSearchParams: () => new URLSearchParams(),
 }));
 
 const authenticatedUser = {

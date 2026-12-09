@@ -9,6 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ArrowLeft, AlertCircle, CheckCircle } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 const TRANSACTION_TYPES: Array<{ value: string; label: string }> = [
   { value: 'CASH_SALE', label: 'Cash Sale' },
@@ -31,7 +32,7 @@ export default function CreateTransactionQueryPage() {
   const [loading, setLoading] = useState(false);
 
   const [formData, setFormData] = useState({
-    query_date: new Date().toISOString().split('T')[0],
+    query_date: toLocalISODate(),
     transaction_type: 'CASH_SALE',
     transaction_number: '',
     customer_name: '',

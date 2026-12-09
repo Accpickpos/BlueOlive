@@ -7,14 +7,15 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { ArrowLeft, Loader2, Printer, Info } from 'lucide-react';
 import Link from 'next/link';
+import { toLocalISODate } from '@/lib/localDate';
 
 function formatCurrency(value: string | number) {
   return new Intl.NumberFormat('en-ZA', { style: 'currency', currency: 'ZAR' }).format(Number(value));
 }
 
 const now = new Date();
-const firstOfMonth = new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10);
-const today = now.toISOString().slice(0, 10);
+const firstOfMonth = toLocalISODate(new Date(now.getFullYear(), now.getMonth(), 1));
+const today = toLocalISODate(now);
 
 export default function TaxControlReportPage() {
   const [startDate, setStartDate] = useState(firstOfMonth);

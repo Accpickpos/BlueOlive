@@ -11,6 +11,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ArrowLeft, Plus, Trash2, AlertCircle } from 'lucide-react';
 import { StockItemPicker } from '@/components/pos';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function CreateCashReturnPage() {
   const router = useRouter();
@@ -18,7 +19,7 @@ export default function CreateCashReturnPage() {
   const posAPI = usePOSAPI(user?.tenant?.slug);
 
   const [formData, setFormData] = useState({
-    return_date: new Date().toISOString().split('T')[0],
+    return_date: toLocalISODate(),
     original_sale_number: '',
     customer_name: '',
     line_items: [{ stock_code: '', description: '', qty: 1, price: 0, total: 0 }],

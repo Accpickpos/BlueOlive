@@ -5,12 +5,30 @@ import { useQuery } from '@tanstack/react-query';
 import { getStockItems, getStockSummary } from '@/lib/stockApi';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { 
-  Loader, Package, Search, TrendingUp, History, 
-  DollarSign, ArrowRight
+import {
+  Loader, Package, Search, TrendingUp, History,
+  DollarSign, ArrowRight, Users, Boxes, Layers, Clock, Trophy, ArrowDown, BarChart3, ScrollText,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
+
+const BASE = '/dashboard/admin/stock-control/enquiries';
+
+const ENQUIRY_TYPES = [
+  { key: '1', href: `${BASE}/item`, title: 'Individual Item', description: 'Pricing, quantities, MTD/YTD sales and last purchase/sale for one item', Icon: Package, color: 'text-blue-600' },
+  { key: '2', href: `${BASE}/item-history`, title: 'Stock Item History', description: 'Sales (by debtor / salesman) or purchase history for one item', Icon: ScrollText, color: 'text-sky-600' },
+  { key: '3', href: `${BASE}/valuation`, title: 'Stock Valuation', description: 'Value of quantity on hand or counted, by department', Icon: DollarSign, color: 'text-green-600' },
+  { key: '4', href: `${BASE}/movements`, title: 'Stock Movements', description: 'Quantity in, out and running balance per item', Icon: TrendingUp, color: 'text-purple-600' },
+  { key: '5', href: `${BASE}/contribution`, title: 'Stock Contribution', description: 'Department sales & stock holding, units by department or supplier', Icon: BarChart3, color: 'text-indigo-600' },
+  { key: '6', href: `${BASE}/trends`, title: 'Sales Trends', description: 'Monthly sales for an item or all items vs last year', Icon: History, color: 'text-amber-600' },
+  { key: '7', href: `${BASE}/sales-by-department`, title: 'Sales Departments', description: 'Monthly sales values, and sales + purchase statistics for all departments', Icon: Layers, color: 'text-teal-600' },
+  { key: '8', href: `${BASE}/salesman`, title: 'Salesman', description: 'Month-by-month and YTD sales per salesman (logged-in user)', Icon: Users, color: 'text-orange-600' },
+  { key: '9', href: `${BASE}/hourly-analysis`, title: 'Hourly Analysis', description: 'Sales value and profit by hour of day', Icon: Clock, color: 'text-cyan-600' },
+  { key: 'A', href: `${BASE}/purchase-history`, title: 'Purchase History', description: 'Stock purchases with exclusive, tax and inclusive values', Icon: ArrowDown, color: 'text-emerald-600' },
+  { key: 'B', href: `${BASE}/top-sellers`, title: 'Top Sellers', description: 'Best sellers by value or quantity, per department or supplier', Icon: Trophy, color: 'text-rose-600' },
+  { key: 'C', href: `${BASE}/packs-bundles`, title: 'Packs / Bundles', description: 'Composition of a pack, or where an item is used', Icon: Boxes, color: 'text-fuchsia-600' },
+  { key: 'D', href: `${BASE}/shrink-bulk`, title: 'Shrink Wrap / Bulk', description: 'Shrinks per bulk item and bulk item sales', Icon: Layers, color: 'text-lime-700' },
+];
 
 export default function StockControlEnquiriesPage() {
   const router = useRouter();
@@ -141,108 +159,25 @@ export default function StockControlEnquiriesPage() {
         </div>
       )}
 
-      {/* Enquiry Types */}
+      {/* Enquiry Types — manual §3.3 menu order */}
       <div>
         <h2 className="text-xl font-semibold mb-4">Enquiry Types</h2>
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-          <Link href="/dashboard/admin/stock-control/enquiries/item">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <Package className="w-10 h-10 text-blue-600 mb-3" />
-              <h3 className="font-bold text-lg">Individual Item</h3>
-              <p className="text-sm text-gray-600 mt-1">View detailed information for a specific stock item</p>
-              <div className="mt-4 flex items-center text-blue-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
-
-          <Link href="/dashboard/admin/stock-control/enquiries/movements">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <TrendingUp className="w-10 h-10 text-purple-600 mb-3" />
-              <h3 className="font-bold text-lg">Stock Movements</h3>
-              <p className="text-sm text-gray-600 mt-1">View transaction history and movement patterns</p>
-              <div className="mt-4 flex items-center text-purple-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
-
-          <Link href="/dashboard/admin/stock-control/enquiries/valuation">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <DollarSign className="w-10 h-10 text-green-600 mb-3" />
-              <h3 className="font-bold text-lg">Stock Valuation</h3>
-              <p className="text-sm text-gray-600 mt-1">View current stock value by category or department</p>
-              <div className="mt-4 flex items-center text-green-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
-
-          <Link href="/dashboard/admin/stock-control/enquiries/trends">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <History className="w-10 h-10 text-amber-600 mb-3" />
-              <h3 className="font-bold text-lg">Sales Trends</h3>
-              <p className="text-sm text-gray-600 mt-1">Analyze historical sales data and patterns</p>
-              <div className="mt-4 flex items-center text-amber-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
-
-          <Link href="/dashboard/admin/stock-control/enquiries/contribution">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <TrendingUp className="w-10 h-10 text-indigo-600 mb-3" />
-              <h3 className="font-bold text-lg">Stock Contribution</h3>
-              <p className="text-sm text-gray-600 mt-1">Each item&apos;s share of total sales value</p>
-              <div className="mt-4 flex items-center text-indigo-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
-
-          <Link href="/dashboard/admin/stock-control/enquiries/sales-by-department">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <Package className="w-10 h-10 text-teal-600 mb-3" />
-              <h3 className="font-bold text-lg">Sales Departments</h3>
-              <p className="text-sm text-gray-600 mt-1">Sales value and quantity by department</p>
-              <div className="mt-4 flex items-center text-teal-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
-
-          <Link href="/dashboard/admin/stock-control/enquiries/hourly-analysis">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <History className="w-10 h-10 text-cyan-600 mb-3" />
-              <h3 className="font-bold text-lg">Hourly Analysis</h3>
-              <p className="text-sm text-gray-600 mt-1">Sales activity by hour of day</p>
-              <div className="mt-4 flex items-center text-cyan-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
-
-          <Link href="/dashboard/admin/stock-control/enquiries/purchase-history">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <Package className="w-10 h-10 text-emerald-600 mb-3" />
-              <h3 className="font-bold text-lg">Purchase History</h3>
-              <p className="text-sm text-gray-600 mt-1">Incoming stock transactions by supplier/item</p>
-              <div className="mt-4 flex items-center text-emerald-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
-
-          <Link href="/dashboard/admin/stock-control/enquiries/top-sellers">
-            <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
-              <TrendingUp className="w-10 h-10 text-rose-600 mb-3" />
-              <h3 className="font-bold text-lg">Top Sellers</h3>
-              <p className="text-sm text-gray-600 mt-1">Best-selling items by quantity</p>
-              <div className="mt-4 flex items-center text-rose-600 text-sm font-medium">
-                Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
-              </div>
-            </Card>
-          </Link>
+          {ENQUIRY_TYPES.map(({ key, href, title, description, Icon, color }) => (
+            <Link key={href} href={href}>
+              <Card className="p-6 hover:shadow-lg transition-shadow cursor-pointer h-full">
+                <div className="flex items-start justify-between">
+                  <Icon className={`w-10 h-10 mb-3 ${color}`} />
+                  <span className="text-xs font-mono text-gray-400">{key}</span>
+                </div>
+                <h3 className="font-bold text-lg">{title}</h3>
+                <p className="text-sm text-gray-600 mt-1">{description}</p>
+                <div className={`mt-4 flex items-center text-sm font-medium ${color}`}>
+                  Go to enquiry <ArrowRight className="w-4 h-4 ml-1" />
+                </div>
+              </Card>
+            </Link>
+          ))}
         </div>
       </div>
 

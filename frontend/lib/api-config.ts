@@ -73,7 +73,8 @@ export const ENDPOINTS = {
   CREDITORS: {
     BASE: `${API_V1_BASE}/creditors/creditors/`,
     ACCOUNTS: `${API_V1_BASE}/creditors/creditors/`,
-    TRANSACTIONS: `${API_V1_BASE}/creditors/transactions/`,
+    // No dedicated /transactions/ route exists — the supplier ledger (suptran) is the transaction list.
+    TRANSACTIONS: `${API_V1_BASE}/creditors/ledger/`,
     CREDIT_TERMS: `${API_V1_BASE}/creditors/credit-terms/`,
     GRNS: `${API_V1_BASE}/creditors/grns/`,
     INVOICES: `${API_V1_BASE}/creditors/invoices/`,
@@ -247,8 +248,12 @@ export const ENDPOINTS = {
     STOCK_ITEM_MONTHLY_STATS:   (code: string) => `${API_V1_BASE}/stock-control/stock-items/${code}/monthly-stats/`,
     STOCK_ITEM_ADJUST_STOCK:    (code: string) => `${API_V1_BASE}/stock-control/stock-items/${code}/adjust-stock/`,
     STOCK_ITEM_USED_IN_BUNDLES: (code: string) => `${API_V1_BASE}/stock-control/stock-items/${code}/used-in-bundles/`,
+    STOCK_ITEM_ADJACENT:        (code: string) => `${API_V1_BASE}/stock-control/stock-items/${code}/adjacent/`,
+    STOCK_ITEM_PURCHASES_BY_MONTH: (code: string) => `${API_V1_BASE}/stock-control/stock-items/${code}/purchases-by-month/`,
+    STOCK_ITEM_MOVEMENTS:       (code: string) => `${API_V1_BASE}/stock-control/stock-items/${code}/movements/`,
     STOCK_ITEM_DEBTOR_BREAKDOWN: (code: string) => `${API_V1_BASE}/stock-control/stock-items/${code}/debtor-breakdown/`,
     STOCK_ITEMS_LOW_STOCK:      `${API_V1_BASE}/stock-control/stock-items/low-stock/`,
+    STOCK_ITEMS_SUMMARY:        `${API_V1_BASE}/stock-control/stock-items/summary/`,
     STOCK_ITEMS_NEEDS_REORDER:  `${API_V1_BASE}/stock-control/stock-items/needs-reorder/`,
     STOCK_ITEMS_VALUATION_REPORT: `${API_V1_BASE}/stock-control/stock-items/valuation-report/`,
 
@@ -258,6 +263,15 @@ export const ENDPOINTS = {
     HOURLY_ANALYSIS:            `${API_V1_BASE}/stock-control/stock-transactions/hourly-analysis/`,
     PURCHASE_HISTORY:           `${API_V1_BASE}/stock-control/stock-transactions/purchase-history/`,
     TOP_SELLERS:                `${API_V1_BASE}/stock-control/stock-transactions/top-sellers/`,
+    CONTRIBUTION_ANALYSIS:      `${API_V1_BASE}/stock-control/stock-transactions/contribution-analysis/`,
+    SALES_BY_DEPARTMENT_MONTHLY: `${API_V1_BASE}/stock-control/stock-transactions/sales-by-department-monthly/`,
+    SALES_PURCHASE_STATISTICS:  `${API_V1_BASE}/stock-control/stock-transactions/sales-purchase-statistics/`,
+    SALES_TRENDS:               `${API_V1_BASE}/stock-control/stock-transactions/sales-trends/`,
+    AREA_ANALYSIS:              `${API_V1_BASE}/stock-control/stock-transactions/area-analysis/`,
+    SALESMAN_ANALYSIS:          `${API_V1_BASE}/stock-control/stock-transactions/salesman-analysis/`,
+    SALESMAN_ITEMS:             `${API_V1_BASE}/stock-control/stock-transactions/salesman-items/`,
+    SALESMEN:                   `${API_V1_BASE}/stock-control/stock-transactions/salesmen/`,
+    BULK_SALES:                 `${API_V1_BASE}/stock-control/stock-transactions/bulk-sales/`,
     RECEIVED_RETURNED_REPORT:   `${API_V1_BASE}/stock-control/stock-transactions/received-returned-report/`,
 
     // ── Monthly Statistic report aggregations ───────────────────────────────
@@ -329,6 +343,7 @@ export const ENDPOINTS = {
     TRANSACTION_QUERIES: `${API_V1_BASE}/pos/transaction-queries/`,
     INVOICES: `${API_V1_BASE}/pos/invoices/`,
     TENDERS: `${API_V1_BASE}/pos/tenders/`,
+    SUMMARY: `${API_V1_BASE}/pos/summary/`,
   },
 
   // ===== GAS (LPG cylinder deposit tracking) =====
@@ -367,6 +382,8 @@ export const ENDPOINTS = {
     RUN_YEAR_END: `${API_V1_BASE}/settings/system-config/run_year_end/`,
     DAY_END_REPORTS: `${API_V1_BASE}/settings/day-end-reports/`,
     DAY_END_REPORT_DETAIL: (id: number) => `${API_V1_BASE}/settings/day-end-reports/${id}/`,
+    DAY_END_REPORT_DOWNLOAD: (id: number) => `${API_V1_BASE}/settings/day-end-reports/${id}/download/`,
+    DAY_END_REPORT_PREVIEW: `${API_V1_BASE}/settings/system-config/day_end_report/`,
 
     // Consolidated Expenditure report
     CONSOLIDATED_EXPENDITURE: `${API_V1_BASE}/settings/system-config/consolidated_expenditure/`,

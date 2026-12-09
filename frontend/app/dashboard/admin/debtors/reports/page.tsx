@@ -3,18 +3,48 @@
 import { useState } from 'react';
 import { api } from '@/lib/api';
 import type { MaybeAxiosError } from '@/lib/types/errors';
+import StatementPrint from '@/components/debtors/reports/StatementPrint';
+import AccountDetailsReport from '@/components/debtors/reports/AccountDetailsReport';
+import AgeAnalysisReport from '@/components/debtors/reports/AgeAnalysisReport';
+import DepartmentAnalysisReport from '@/components/debtors/reports/DepartmentAnalysisReport';
+import TransactionsReport from '@/components/debtors/reports/TransactionsReport';
+import AreaUserReport from '@/components/debtors/reports/AreaUserReport';
+import AddressLabelsReport from '@/components/debtors/reports/AddressLabelsReport';
+import CreditLimitWarningReport from '@/components/debtors/reports/CreditLimitWarningReport';
+import AccountPerformanceReport from '@/components/debtors/reports/AccountPerformanceReport';
+import ItemsSoldReport from '@/components/debtors/reports/ItemsSoldReport';
+import { SalesmanSelect, useSalesmen } from '@/components/debtors/reports/SalesmanSelect';
 
-import {
+/** The request body for the generic reports: the salesman choice as salesman_user / salesman. */
+const reportPayload = (filters: ReportFilters, reportType: string) => {
+  const { salesman = 'all', ...rest } = filters;
+  return {
+    ...rest,
+    reportType,
+    ...(salesman.startsWith('u:') ? { salesman_user: salesman.slice(2) } : {}),
+    ...(salesman.startsWith('a:') ? { salesman: salesman.slice(2) } : {}),
+  };
+};
+
+import {
+
+
+
+
+
+
   Download,
   Filter,
   RotateCcw,
 } from 'lucide-react';
+import { toLocalISODate } from '@/lib/localDate';
 
 interface ReportFilters {
   reportType: string;
   startDate?: string;
   endDate?: string;
-  areaCode?: string;
+  /** 'all', 'u:<user id>' or 'a:<legacy salesman number>' (see SalesmanSelect). */
+  salesman?: string;
   departmentNumber?: string;
   accountNumber?: string;
   shortName?: string;
@@ -34,7 +64,7 @@ const REPORT_TYPES = [
   {
     id: 'age_analysis',
     name: 'Age Analysis',
-    description: 'Outstanding balances by period (weekly/monthly) with payment info',
+    description: 'Weekly age analysis of outstanding balances, by salesman, with optional contact and payment line',
   },
   {
     id: 'statement',
@@ -49,7 +79,7 @@ const REPORT_TYPES = [
   {
     id: 'transactions',
     name: 'Transactions',
-    description: 'All account transactions (invoices, notes, receipts, interest, journals)',
+    description: 'Account transactions for a date range by type (invoices, credit notes, cash sales/returns, receipts, settle discount, interest, journals, laybye sales)',
   },
   {
     id: 'area_user',
@@ -84,6 +114,7 @@ const REPORT_TYPES = [
 ];
 
 export default function DebtorsReportsPage() {
+  const salesmen = useSalesmen();
   const [selectedReport, setSelectedReport] = useState<string>('account_details');
   const [filters, setFilters] = useState<ReportFilters>({
     reportType: 'account_details',
@@ -108,7 +139,7 @@ export default function DebtorsReportsPage() {
     try {
       const response = await api.post(
         '/api/v1/debtors/reports/generate/',
-        { ...filters, reportType: selectedReport },
+        reportPayload(filters, selectedReport),
         {
           headers: {
             'Content-Type': 'application/json',
@@ -127,7 +158,7 @@ export default function DebtorsReportsPage() {
     try {
       const response = await api.post(
         `/api/v1/debtors/reports/generate/`,
-        { ...filters, reportType: selectedReport, format },
+        { ...reportPayload(filters, selectedReport), format },
         {
           responseType: 'blob',
         }
@@ -137,7 +168,7 @@ export default function DebtorsReportsPage() {
       link.href = url;
       link.setAttribute(
         'download',
-        `debtor_report_${selectedReport}_${new Date().toISOString().split('T')[0]}.${format}`
+        `debtor_report_${selectedReport}_${toLocalISODate()}.${format}`
       );
       document.body.appendChild(link);
       link.click();
@@ -202,7 +233,19 @@ export default function DebtorsReportsPage() {
             <p className="text-sm text-blue-800 mt-1">{currentReport?.description}</p>
           </div>
 
+          {selectedReport === 'statement' && <StatementPrint />}
+          {selectedReport === 'account_details' && <AccountDetailsReport />}
+          {selectedReport === 'age_analysis' && <AgeAnalysisReport />}
+          {selectedReport === 'department_analysis' && <DepartmentAnalysisReport />}
+          {selectedReport === 'transactions' && <TransactionsReport />}
+          {selectedReport === 'area_user' && <AreaUserReport />}
+          {selectedReport === 'address_labels' && <AddressLabelsReport />}
+          {selectedReport === 'credit_limit_warning' && <CreditLimitWarningReport />}
+          {selectedReport === 'account_performance' && <AccountPerformanceReport />}
+          {selectedReport === 'items_sold' && <ItemsSoldReport />}
+
           {/* Filters Section */}
+          {!['statement', 'account_details', 'age_analysis', 'department_analysis', 'transactions', 'area_user', 'address_labels', 'credit_limit_warning', 'account_performance', 'items_sold'].includes(selectedReport) && (<>
           <div className="bg-white rounded-lg shadow p-6">
             <div className="flex items-center justify-between mb-4">
               <h3 className="text-lg font-semibold flex items-center gap-2">
@@ -238,18 +281,15 @@ export default function DebtorsReportsPage() {
                   </select>
                 </div>
 
-                {/* Area Code */}
+                {/* Salesman */}
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">
-                    Area Code (Optional)
+                    Salesman
                   </label>
-                  <input
-                    type="text"
-                    value={filters.areaCode || ''}
-                    onChange={(e) =>
-                      handleFilterChange('areaCode', e.target.value)
-                    }
-                    placeholder="Enter area code"
+                  <SalesmanSelect
+                    value={filters.salesman || 'all'}
+                    onChange={(v) => handleFilterChange('salesman', v)}
+                    salesmen={salesmen}
                     className="w-full px-3 py-2 border border-gray-300 rounded-md"
                   />
                 </div>
@@ -498,6 +538,7 @@ export default function DebtorsReportsPage() {
               )}
             </div>
           )}
+          </>)}
         </div>
       </div>
     </div>

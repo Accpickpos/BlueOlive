@@ -555,6 +555,42 @@ class LaybyeDetailSerializer(serializers.ModelSerializer):
         ]
 
 
+class LaybyeUpdateSerializer(serializers.ModelSerializer):
+    """
+    Modify Laybye — header details only. Lines, totals and payments are
+    deliberately not editable here: lines have already moved goods into
+    laybye stock and payments have hit cash control, so changing them would
+    put stock and cash out of balance. Use cancel + new laybye for that.
+    """
+
+    class Meta:
+        model = Laybye
+        fields = [
+            "customer_name",
+            "address_line1",
+            "address_line2",
+            "address_line3",
+            "telephone",
+            "debtor_account_number",
+            "sales_area",
+            "expiry_date",
+            "comment1",
+            "comment2",
+        ]
+
+    def validate(self, attrs):
+        if self.instance is not None and self.instance.status != "ACTIVE":
+            raise serializers.ValidationError(
+                f"Only active laybyes can be modified (this one is {self.instance.get_status_display()})."
+            )
+        expiry = attrs.get("expiry_date")
+        if expiry and self.instance is not None and expiry < self.instance.laybye_date:
+            raise serializers.ValidationError(
+                {"expiry_date": "Expiry date cannot be before the laybye date."}
+            )
+        return attrs
+
+
 class LaybyeCreateLineSerializer(serializers.Serializer):
     """One stock line on a new laybye — feeds LaybyeService.create_laybye."""
 

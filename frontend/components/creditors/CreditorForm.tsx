@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, createContext, useContext } from 'react';
 import { Supplier, useCreditorsAPI, CreditTermsOption } from '@/lib/creditorsApi';
 /**
  * Submission errors here may arrive as an axios error, a custom API wrapper,
@@ -16,6 +16,74 @@ interface SubmissionErrorLike {
   data?: { error?: UnwrappedSubmissionError };
   error?: UnwrappedSubmissionError;
   message?: string;
+}
+
+// ── Reusable field components ───────────────────────────────────────────────
+// Defined at module level (not inside CreditorForm) so their identity is stable
+// across renders; otherwise React remounts the <input> on every keystroke and
+// the field loses focus.
+
+interface FormFieldContextValue {
+  formData: Record<string, any>;
+  fieldErrors: Record<string, string>;
+  onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => void;
+}
+
+const FormFieldContext = createContext<FormFieldContextValue | null>(null);
+
+/** Standard text input with server-side error display and optional maxLength */
+function TextInput({
+  name,
+  label,
+  type = 'text',
+  required = false,
+  disabled = false,
+  placeholder = '',
+  maxLength,
+}: {
+  name: string;
+  label: string;
+  type?: string;
+  required?: boolean;
+  disabled?: boolean;
+  placeholder?: string;
+  maxLength?: number;
+}) {
+  const ctx = useContext(FormFieldContext);
+  if (!ctx) throw new Error('TextInput must be used inside CreditorForm');
+  const { formData, fieldErrors, onChange } = ctx;
+  return (
+    <div>
+      <label className="block text-sm font-medium text-gray-700 mb-2">
+        {label} {required && <span className="text-red-500">*</span>}
+      </label>
+      <input
+        type={type}
+        name={name}
+        value={formData[name] ?? ''}
+        onChange={onChange}
+        disabled={disabled}
+        placeholder={placeholder}
+        maxLength={maxLength}
+        className={`w-full px-3 py-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100 ${
+          fieldErrors[name] ? 'border-red-500 focus:border-red-500 focus:ring-red-500' : 'border-gray-300'
+        }`}
+      />
+      {maxLength && (
+        <p className="mt-1 text-xs text-gray-400 text-right">
+          {(formData[name] as string)?.length ?? 0}/{maxLength}
+        </p>
+      )}
+      {fieldErrors[name] && (
+        <p className="mt-1 text-xs text-red-600">{fieldErrors[name]}</p>
+      )}
+    </div>
+  );
+}
+
+/** Address input — always max 20 chars per Django model constraint */
+function AddressInput({ name, label }: { name: string; label: string }) {
+  return <TextInput name={name} label={label} maxLength={20} />;
 }
 
 interface CreditorFormProps {
@@ -226,59 +294,8 @@ export default function CreditorForm({ creditor, onSuccess, onCancel }: Creditor
 
   const isEditing = !!creditor;
 
-  // ── Reusable field components ─────────────────────────────────────────────
-
-  /** Standard text input with server-side error display and optional maxLength */
-  const TextInput = ({
-    name,
-    label,
-    type = 'text',
-    required = false,
-    disabled = false,
-    placeholder = '',
-    maxLength,
-  }: {
-    name: string;
-    label: string;
-    type?: string;
-    required?: boolean;
-    disabled?: boolean;
-    placeholder?: string;
-    maxLength?: number;
-  }) => (
-    <div>
-      <label className="block text-sm font-medium text-gray-700 mb-2">
-        {label} {required && <span className="text-red-500">*</span>}
-      </label>
-      <input
-        type={type}
-        name={name}
-        value={formData[name]}
-        onChange={handleInputChange}
-        disabled={disabled}
-        placeholder={placeholder}
-        maxLength={maxLength}
-        className={`w-full px-3 py-2 border rounded-md shadow-sm focus:ring-blue-500 focus:border-blue-500 disabled:bg-gray-100 ${
-          fieldErrors[name] ? 'border-red-500 focus:border-red-500 focus:ring-red-500' : 'border-gray-300'
-        }`}
-      />
-      {maxLength && (
-        <p className="mt-1 text-xs text-gray-400 text-right">
-          {(formData[name] as string)?.length ?? 0}/{maxLength}
-        </p>
-      )}
-      {fieldErrors[name] && (
-        <p className="mt-1 text-xs text-red-600">{fieldErrors[name]}</p>
-      )}
-    </div>
-  );
-
-  /** Address input — always max 20 chars per Django model constraint */
-  const AddressInput = ({ name, label }: { name: string; label: string }) => (
-    <TextInput name={name} label={label} maxLength={20} />
-  );
-
   return (
+    <FormFieldContext.Provider value={{ formData, fieldErrors, onChange: handleInputChange }}>
     <form onSubmit={handleSubmit} className="bg-white rounded-lg shadow-md p-6 space-y-6">
 
       {/* Global error banner */}
@@ -504,5 +521,6 @@ export default function CreditorForm({ creditor, onSuccess, onCancel }: Creditor
         )}
       </div>
     </form>
+    </FormFieldContext.Provider>
   );
 }

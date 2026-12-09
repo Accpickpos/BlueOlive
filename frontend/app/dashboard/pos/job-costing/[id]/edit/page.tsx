@@ -17,6 +17,7 @@ import {
 } from '@/components/ui/table';
 import { ArrowLeft, AlertCircle, CheckCircle, Plus, Trash2 } from 'lucide-react';
 import { DebtorPicker } from '@/components/pos';
+import { toLocalISODate } from '@/lib/localDate';
 
 export default function EditJobCardPage() {
   const router = useRouter();
@@ -138,7 +139,7 @@ export default function EditJobCardPage() {
       // Update job card
       const jobCardData = {
         job_number: formData.job_number,
-        job_date: formData.start_date || new Date().toISOString().split('T')[0],
+        job_date: formData.start_date || toLocalISODate(),
         customer_name: formData.customer_name,
         description: formData.job_description,
         status: mapStatusToBackend(formData.status),

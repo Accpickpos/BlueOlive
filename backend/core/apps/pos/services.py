@@ -42,6 +42,22 @@ from .price_validation_service import PriceValidationService
 logger = logging.getLogger(__name__)
 
 
+def sale_stock_fields(line, stock_item):
+    """
+    Fields every SALE / SALE_RETURN StockTransaction posted from a POS line
+    needs for the Stock Control sales enquiries: sales value excl. VAT, unit
+    cost (the line's, else the item's), the item's sales department and the
+    time it was rung up (Hourly Analysis buckets on it).
+    """
+    cost = getattr(line, "cost_price", None)
+    return {
+        "transaction_time": timezone.localtime().time().replace(microsecond=0),
+        "value": (line.line_total or 0) - (line.vat_amount or 0),
+        "unit_cost": cost or stock_item.average_cost or stock_item.cost_price or 0,
+        "department": stock_item.department,
+    }
+
+
 class CashControlService:
     """
     Shared helper for updating the daily CashControl totals for a cashier.
@@ -315,9 +331,14 @@ class CashSaleService:
                         comments=cash_sale.sale_number[:30],
                         quantity_out=line.quantity,
                         quantity_balance=stock_item.quantity_on_hand,
-                        unit_cost=line.cost_price,
                         unit_price=line.unit_price,
+                        # Value excl. VAT, cost and department for the
+                        # Stock Control sales enquiries.
+                        **sale_stock_fields(line, stock_item),
                         station_number=cash_sale.station_number,
+                        # The logged-in user who rang up the sale is its
+                        # salesman in the Stock Control enquiries.
+                        created_by=getattr(cash_sale.cashier, "username", None),
                     )
 
                     logger.info(
@@ -360,8 +381,10 @@ class CashSaleService:
         Raises:
             ValueError: If the cash sale cannot be converted
         """
-        if cash_sale.is_posted:
-            raise ValueError("Cannot convert an already-posted cash sale to an invoice")
+        # Cash sales are now posted at create time (CashSaleViewSet.create),
+        # so a posted sale is the normal case here. It's reversed below via
+        # cancel_cash_sale — stock and till totals go back — and the draft
+        # invoice takes over the stock movement when it is posted.
         if cash_sale.is_cancelled:
             raise ValueError("Cannot convert a cancelled cash sale to an invoice")
         if not debtor:
@@ -430,14 +453,12 @@ class CashSaleService:
         # CashSale has no status field (only is_posted/is_cancelled
         # booleans, unlike Quotation/JobCard) — reuse is_cancelled rather
         # than adding a migration for a distinct "converted" state.
-        cash_sale.is_cancelled = True
-        cash_sale.save(update_fields=["is_cancelled", "updated_at"])
-
-        POSAuditLog.log_document_cancelled(
-            user,
-            "CashSale",
-            cash_sale.sale_number,
-            f"Converted to invoice {invoice.invoice_number}",
+        # cancel_cash_sale also reverses stock + cash control when the sale
+        # was posted, and writes the audit entry.
+        CashSaleService.cancel_cash_sale(
+            cash_sale,
+            reason=f"Converted to invoice {invoice.invoice_number}",
+            user=user,
         )
 
         logger.info(
@@ -492,14 +513,17 @@ class CashSaleService:
                             # cancellation reason need to go in `comments`.
                             StockTransaction.objects.create(
                                 stock_item=stock_item,
-                                transaction_type="RETURN",
+                                # A customer-side reversal: SALE_RETURN, not
+                                # RETURN (which is a return to a supplier).
+                                transaction_type="SALE_RETURN",
                                 transaction_date=date.today(),
                                 comments=f"CANC-{cash_sale.sale_number}"[:30],
                                 quantity_in=line.quantity,
                                 quantity_balance=stock_item.quantity_on_hand,
-                                unit_cost=line.cost_price,
                                 unit_price=line.unit_price,
+                                **sale_stock_fields(line, stock_item),
                                 station_number=cash_sale.station_number,
+                                created_by=getattr(cash_sale.cashier, "username", None),
                             )
 
                             logger.info(
@@ -640,7 +664,11 @@ class CreditNoteService:
                                 quantity_out=line.quantity,
                                 quantity_balance=stock_item.quantity_on_hand,
                                 unit_price=line.unit_price,
+                                **sale_stock_fields(line, stock_item),
                                 station_number=credit_note.station_number,
+                                created_by=getattr(
+                                    credit_note.cashier, "username", None
+                                ),
                             )
                         except StockItem.DoesNotExist:
                             logger.warning(
@@ -734,7 +762,11 @@ class CashReturnService:
                                 quantity_out=line.quantity,
                                 quantity_balance=stock_item.quantity_on_hand,
                                 unit_price=line.unit_price,
+                                **sale_stock_fields(line, stock_item),
                                 station_number=cash_return.station_number,
+                                created_by=getattr(
+                                    cash_return.cashier, "username", None
+                                ),
                             )
                         except StockItem.DoesNotExist:
                             logger.warning(
@@ -1611,6 +1643,7 @@ class QuotationService:
             invoice_number=invoice_number,
             invoice_date=today,
             delivery_name=laybye.customer_name,
+            laybye_number=laybye.laybye_number,
             delivery_address_line1=laybye.address_line1,
             delivery_address_line2=laybye.address_line2,
             delivery_address_line3=laybye.address_line3,

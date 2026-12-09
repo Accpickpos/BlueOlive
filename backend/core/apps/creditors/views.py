@@ -3,9 +3,11 @@ from apps.common.mixins import LookupActionMixin, ModuleFunctionPermissionMixin
 from apps.shop_filter_mixin import ShopFilterMixin
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.dateparse import parse_date
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
+from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
@@ -32,6 +34,7 @@ from .models import (
     SupplierLedgerEntry,
     SupplierPaymentOrder,
 )
+from . import rfc_services
 from .permissions import (
     CanModifyCreditor,
     CanPostCreditorInvoice,
@@ -258,12 +261,10 @@ def _resolve_rfc_stock(rfc, new_status):
     from django.db import transaction as db_transaction
 
     for line in rfc.line_items.select_related("stock_item"):
-        quantity = (
-            line.quantity_credited
-            if new_status == "RE" and line.quantity_credited
-            else line.quantity_returned
-        )
-        if not quantity:
+        # Only what is still with the supplier comes back — quantities already
+        # credited (credit note) or replaced line-by-line are settled.
+        quantity = line.quantity_outstanding
+        if quantity <= 0:
             continue
 
         stock_item = line.stock_item
@@ -279,6 +280,9 @@ def _resolve_rfc_stock(rfc, new_status):
                 comments=f"RFC {rfc.rfc_number} {new_status}"[:30],
             )
             StockTransactionService.adjust_quantity_on_hand(stock_item, quantity)
+        if new_status == "RE":
+            line.quantity_replaced = (line.quantity_replaced or 0) + quantity
+            line.save(update_fields=["quantity_replaced"])
 
 
 # ============================================================================
@@ -909,7 +913,11 @@ class RFCViewSet(ModuleFunctionPermissionMixin, ShopFilterMixin, viewsets.ModelV
     # update_status triggers real stock movement (see _resolve_rfc_stock) —
     # a transaction, not the MAINTENANCE the name-heuristic fallback would
     # otherwise assign it (no keyword match, PATCH is not a safe method).
-    action_function_types = {"update_status": "TRANSACTIONS"}
+    action_function_types = {
+        "update_status": "TRANSACTIONS",
+        "credit_received": "TRANSACTIONS",
+        "replacement_received": "TRANSACTIONS",
+    }
     queryset = RFC.objects.select_related("creditor").prefetch_related("line_items")
     permission_classes = [IsAuthenticated]
     filter_backends = [
@@ -972,6 +980,92 @@ class RFCViewSet(ModuleFunctionPermissionMixin, ShopFilterMixin, viewsets.ModelV
             _resolve_rfc_stock(rfc, new_status)
 
         return Response(RFCSerializer(rfc).data)
+
+    # ── RFC Controls: update supplier returns ──────────────────────────────
+
+    def _creditor_from(self, data):
+        creditor_id = data.get("creditor")
+        if not creditor_id:
+            raise ValidationError({"creditor": "This field is required."})
+        try:
+            return Creditor.objects.get(pk=creditor_id)
+        except Creditor.DoesNotExist:
+            raise ValidationError({"creditor": "Supplier not found."})
+
+    @staticmethod
+    def _required(data, *fields):
+        missing = {f: "This field is required." for f in fields if not data.get(f)}
+        if missing:
+            raise ValidationError(missing)
+
+    @action(detail=False, methods=["get"], url_path="outstanding_lines")
+    def outstanding_lines(self, request):
+        """GET /rfcs/outstanding_lines/?creditor={id} — pending RFC lines still with the supplier."""
+        creditor_id = request.query_params.get("creditor")
+        if not creditor_id:
+            return Response({"detail": "creditor query param required."}, status=400)
+        return Response(rfc_services.outstanding_lines(creditor_id))
+
+    @action(detail=False, methods=["post"], url_path="credit_received")
+    def credit_received(self, request):
+        """
+        POST /rfcs/credit_received/ — Credit Granted.
+        {creditor, credit_date, document_number, inclusive_exclusive, additional_reference,
+         lines: [{rfc_line, quantity, unit_cost (excl), tax_code}]}
+        """
+        data = request.data
+        self._required(data, "credit_date", "document_number")
+        cn = rfc_services.record_rfc_credit(
+            creditor=self._creditor_from(data),
+            credit_date=parse_date(str(data["credit_date"])),
+            document_number=str(data["document_number"])[:50],
+            inclusive_exclusive=data.get("inclusive_exclusive") or "EXC",
+            additional_reference=str(data.get("additional_reference") or "")[:200],
+            lines=data.get("lines") or [],
+            user=request.user.username if request.user.is_authenticated else "",
+        )
+        return Response(CreditorCreditNoteSerializer(cn).data, status=201)
+
+    @action(detail=False, methods=["post"], url_path="replacement_received")
+    def replacement_received(self, request):
+        """
+        POST /rfcs/replacement_received/ — Stock Replaced.
+        {creditor, replacement_date, document_number, lines: [{rfc_line, quantity}]}
+        """
+        data = request.data
+        self._required(data, "replacement_date", "document_number")
+        lines = rfc_services.record_rfc_replacement(
+            creditor=self._creditor_from(data),
+            replacement_date=parse_date(str(data["replacement_date"])),
+            document_number=str(data["document_number"]),
+            lines=data.get("lines") or [],
+        )
+        return Response([rfc_services.line_row(line) for line in lines], status=201)
+
+    # ── RFC Controls: reports ──────────────────────────────────────────────
+
+    @action(detail=False, methods=["get"], url_path="status_report")
+    def status_report(self, request):
+        """GET /rfcs/status_report/?stock_code=CODE  or  ?creditor={id}"""
+        stock_code = request.query_params.get("stock_code")
+        creditor_id = request.query_params.get("creditor")
+        if not stock_code and not creditor_id:
+            return Response(
+                {"detail": "Pass stock_code or creditor."}, status=400
+            )
+        return Response(
+            rfc_services.rfc_status_report(stock_code=stock_code, creditor_id=creditor_id)
+        )
+
+    @action(detail=False, methods=["get"], url_path="value_report")
+    def value_report(self, request):
+        """GET /rfcs/value_report/?period=current|YYYY-MM&department={id}"""
+        return Response(
+            rfc_services.rfc_value_report(
+                period=request.query_params.get("period") or "current",
+                department_id=request.query_params.get("department") or None,
+            )
+        )
 
 
 class RFCLineItemViewSet(

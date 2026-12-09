@@ -112,6 +112,87 @@ export interface LaybeyCreateData {
   lines: LaybyeCreateLineData[];
 }
 
+// Matches LaybyeUpdateSerializer — the only fields Modify Laybye can change.
+export interface LaybyeModifyData {
+  customer_name?: string;
+  address_line1?: string;
+  address_line2?: string;
+  address_line3?: string;
+  telephone?: string;
+  debtor_account_number?: number | null;
+  expiry_date?: string;
+  comment1?: string;
+  comment2?: string;
+}
+
+export interface LaybyeTransactionRow {
+  date: string;
+  type: 'NEW' | 'PAYMENT' | 'CANCEL';
+  type_display: string;
+  laybye_id: number;
+  laybye_number: string;
+  customer_name: string;
+  amount: string;
+}
+
+export interface LaybyeTransactionsReport {
+  results: LaybyeTransactionRow[];
+  totals: { deposits: string; payments: string; refunds: string; net: string };
+}
+
+export interface StockOnLaybyeRow {
+  stock_code: string;
+  description: string;
+  quantity: string;
+  cost_value: string;
+  selling_value: string;
+  laybyes: {
+    laybye_id: number;
+    laybye_number: string;
+    customer_name: string;
+    quantity: string;
+    expiry_date: string;
+  }[];
+}
+
+export interface StockOnLaybyeReport {
+  results: StockOnLaybyeRow[];
+  totals: { items: number; quantity: string; cost_value: string; selling_value: string };
+}
+
+// Matches POSSummaryViewSet — counts per POS document type for one day.
+export interface POSSummary {
+  date: string;
+  invoice_count: number;
+  invoice_total: string;
+  cash_sale_count: number;
+  cash_sale_total: string;
+  receipt_count: number;
+  receipt_total: string;
+  laybye_count: number;
+  laybye_total: string;
+  active_laybye_count: number;
+  quote_count: number;
+  credit_note_count: number;
+  cash_return_count: number;
+  payout_count: number;
+  cheque_cashing_count: number;
+  cash_control_count: number;
+  job_costing_count: number;
+  repair_count: number;
+  transaction_query_count: number;
+}
+
+function withQuery(endpoint: string, params?: Record<string, string | number | undefined>): string {
+  if (!params) return endpoint;
+  const qs = new URLSearchParams();
+  Object.entries(params).forEach(([key, value]) => {
+    if (value !== undefined && value !== '') qs.append(key, String(value));
+  });
+  const str = qs.toString();
+  return str ? `${endpoint}?${str}` : endpoint;
+}
+
 // Matches QuotationCreateSerializer's writable fields. `lines` requires a
 // sequential line_number per item (the backend recomputes it anyway, but
 // still validates it as required on input, matching the CreditNote/CashReturn
@@ -338,7 +419,11 @@ export class POSTransactionAPI {
       return response.data;
     } catch (error: unknown) {
       const err = error as MaybeAxiosError;
-      console.error(
+      // 4xx are expected business-rule rejections (shown in the UI), so warn
+      // instead of error to avoid triggering the Next.js dev error overlay.
+      const status = err.response?.status;
+      const log = status && status >= 400 && status < 500 ? console.warn : console.error;
+      log(
         `=== POS API ERROR === ${method} ${endpoint} -> ` +
         `status=${err.response?.status ?? 'n/a'} ` +
         `data=${JSON.stringify(err.response?.data) ?? 'n/a'} ` +
@@ -347,6 +432,10 @@ export class POSTransactionAPI {
 
       if (err.response?.data?.detail) {
         throw new Error(err.response.data.detail);
+      }
+      // POS actions return business-rule failures (e.g. insufficient stock) as {error: "..."}
+      if (typeof err.response?.data?.error === 'string') {
+        throw new Error(err.response.data.error);
       }
       if (err.response?.data) {
         // Format validation errors nicely
@@ -708,6 +797,11 @@ export class POSTransactionAPI {
     debtor_account_number?: string;
     status?: string;
     page?: number;
+    page_size?: number;
+    laybye_number?: string;
+    customer_name?: string;
+    date_from?: string;
+    date_to?: string;
   }): Promise<{ results: TransactionResponse[]; count: number; next?: string; previous?: string }> {
     let endpoint = ENDPOINTS.POS.LAYBYES;
     if (filters) {
@@ -720,6 +814,41 @@ export class POSTransactionAPI {
       }
     }
     return this.request('GET', endpoint);
+  }
+
+  /**
+   * Modify laybye — header fields only (customer, contact, expiry, comments).
+   * Lines, totals and payments are fixed once created; the backend rejects
+   * changes to a laybye that isn't ACTIVE.
+   */
+  async modifyLaybye(laybyeId: string | number, data: LaybyeModifyData): Promise<TransactionResponse> {
+    return this.request('PATCH', `${ENDPOINTS.POS.LAYBYES}${laybyeId}/`, data);
+  }
+
+  /**
+   * Laybye transactions report — deposits, payments and cancellation
+   * refunds in a date range.
+   */
+  async getLaybyeTransactions(filters?: {
+    date_from?: string;
+    date_to?: string;
+    laybye_number?: string;
+  }): Promise<LaybyeTransactionsReport> {
+    return this.request('GET', withQuery(`${ENDPOINTS.POS.LAYBYES}transactions/`, filters));
+  }
+
+  /**
+   * Stock currently held on active laybyes, grouped by stock code.
+   */
+  async getStockOnLaybye(filters?: { stock_code?: string }): Promise<StockOnLaybyeReport> {
+    return this.request('GET', withQuery(`${ENDPOINTS.POS.LAYBYES}stock_on_laybye/`, filters));
+  }
+
+  /**
+   * Today's (or a given day's) document counts across all POS types.
+   */
+  async getPOSSummary(date?: string): Promise<POSSummary> {
+    return this.request('GET', withQuery(ENDPOINTS.POS.SUMMARY, { date }));
   }
 
   /**

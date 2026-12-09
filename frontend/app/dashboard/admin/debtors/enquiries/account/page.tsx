@@ -4,15 +4,13 @@ import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import debtorsApi from '@/lib/debtorsApi';
 import { Card } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Button } from '@/components/ui/button';
 import DebtorDetailCard from '@/components/debtors/enquiries/DebtorDetailCard';
 import AgeAnalysisDisplay from '@/components/debtors/enquiries/AgeAnalysisDisplay';
-import { Search, AlertCircle } from 'lucide-react';
+import DebtorSearch from '@/components/debtors/enquiries/DebtorSearch';
+import { AlertCircle } from 'lucide-react';
 
 export default function AccountEnquiryPage() {
   const [debtorId, setDebtorId] = useState<number | null>(null);
-  const [searchInput, setSearchInput] = useState('');
 
   const { data: debtor, isLoading, error } = useQuery({
     queryKey: ['debtor-detail', debtorId],
@@ -27,13 +25,6 @@ export default function AccountEnquiryPage() {
     enabled: !!debtorId,
   });
 
-  const handleSearch = async () => {
-    const id = parseInt(searchInput);
-    if (id) {
-      setDebtorId(id);
-    }
-  };
-
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -44,18 +35,12 @@ export default function AccountEnquiryPage() {
 
       {/* Search */}
       <Card className="p-4">
-        <div className="flex gap-2">
-          <Input
-            type="number"
-            placeholder="Enter debtor ID..."
-            value={searchInput}
-            onChange={(e) => setSearchInput(e.target.value)}
-            onKeyPress={(e) => e.key === 'Enter' && handleSearch()}
-          />
-          <Button onClick={handleSearch} className="bg-blue-600 hover:bg-blue-700">
-            <Search className="w-4 h-4" />
-          </Button>
-        </div>
+        <DebtorSearch
+          label="Debtor Account"
+          placeholder="Search by account number or name..."
+          onSelect={(debtor) => setDebtorId(Number(debtor.account_number))}
+          onClear={() => setDebtorId(null)}
+        />
       </Card>
 
       {/* Results */}
@@ -84,7 +69,7 @@ export default function AccountEnquiryPage() {
         <Card className="p-4 text-center text-gray-600">Account not found</Card>
       ) : (
         <Card className="p-8 text-center text-gray-600">
-          Enter a debtor ID to view account details
+          Search for a debtor above to view account details
         </Card>
       )}
     </div>

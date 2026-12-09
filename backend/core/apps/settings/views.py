@@ -834,6 +834,38 @@ class SystemConfigurationViewSet(
                 ),
             )
 
+    @action(detail=False, methods=["get"])
+    def day_end_report(self, request):
+        """
+        Preview the Detailed End of Day Report for any date as plain text,
+        without running the day-end process.
+
+        GET /api/v1/settings/system-config/day_end_report/?date=YYYY-MM-DD
+        """
+        from django.http import HttpResponse
+
+        from .day_end_report import build_report_text
+
+        raw = request.query_params.get("date")
+        try:
+            report_date = (
+                datetime.strptime(raw, "%Y-%m-%d").date()
+                if raw
+                else timezone.localdate()
+            )
+        except ValueError:
+            return Response(
+                {"error": "Invalid date format. Use YYYY-MM-DD"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        response = HttpResponse(
+            build_report_text(report_date), content_type="text/plain; charset=utf-8"
+        )
+        response["Content-Disposition"] = (
+            f'attachment; filename="day-end-{report_date:%Y-%m-%d}.txt"'
+        )
+        return response
+
     @action(detail=False, methods=["post"])
     def run_month_end(self, request):
         """
@@ -1171,6 +1203,30 @@ class DayEndReportViewSet(
     filterset_fields = ["process_date", "shop_id", "success"]
     ordering_fields = ["process_date"]
     ordering = ["-process_date"]
+
+    @action(detail=True, methods=["get"])
+    def download(self, request, pk=None):
+        """
+        Download the Detailed End of Day Report as a .txt file.
+
+        GET /api/settings/day-end-reports/{id}/download/
+
+        Returns the text saved when the day end ran. Reports from before the
+        text report existed are rebuilt from the current transaction data.
+        """
+        from django.http import HttpResponse
+
+        from .day_end_report import build_report_text
+
+        report = self.get_object()
+        text = (report.details or {}).get("report_text") or build_report_text(
+            report.process_date
+        )
+        response = HttpResponse(text, content_type="text/plain; charset=utf-8")
+        response["Content-Disposition"] = (
+            f'attachment; filename="day-end-{report.process_date:%Y-%m-%d}.txt"'
+        )
+        return response
 
 
 class APIKeyViewSet(

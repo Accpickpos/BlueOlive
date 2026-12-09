@@ -123,11 +123,31 @@ class CashSaleToInvoiceConversionTests(TestCase):
         with self.assertRaises(ValueError):
             CashSaleService.convert_cash_sale_to_invoice(self.cash_sale, None)
 
-    def test_convert_rejects_already_posted_sale(self):
-        self.cash_sale.is_posted = True
+    def test_convert_posted_sale_returns_stock(self):
+        # Cash sales are posted at create time, so converting a posted sale
+        # is the normal path — its stock deduction must be reversed, since
+        # the invoice takes over the stock movement once it is posted.
+        from django.contrib.auth import get_user_model
+
+        cashier = get_user_model().objects.create_user(
+            username="conv-cashier",
+            password="testpass123",  # nosec B105 B106 - test fixture password
+            is_superuser=True,
+        )
+        self.stock_item.quantity_on_hand = Decimal("10")
+        self.stock_item.save()
+        self.cash_sale.cashier = cashier
         self.cash_sale.save()
-        with self.assertRaises(ValueError):
-            CashSaleService.convert_cash_sale_to_invoice(self.cash_sale, self.debtor)
+        CashSaleService.post_cash_sale(self.cash_sale)
+        self.stock_item.refresh_from_db()
+        self.assertEqual(self.stock_item.quantity_on_hand, Decimal("8"))
+
+        CashSaleService.convert_cash_sale_to_invoice(self.cash_sale, self.debtor)
+
+        self.stock_item.refresh_from_db()
+        self.assertEqual(self.stock_item.quantity_on_hand, Decimal("10"))
+        self.cash_sale.refresh_from_db()
+        self.assertTrue(self.cash_sale.is_cancelled)
 
 
 class QuotationPriceLevelEnforcementTests(TestCase):

@@ -11,6 +11,35 @@ from django.db.models import F, Q, Sum
 
 from .models import Darea, Debtopen, Debtor, DebtorAudit, DebtorTransaction, Dpdc
 
+# Transaction types that reduce what a debtor owes. Storage signs are not
+# consistent (post_debtran stores CN/CR/RF negative but receipts positive),
+# so statement maths signs each line by its type instead.
+STATEMENT_CREDIT_TYPES = ["CN", "CR", "RF", "PM", "RCP", "JC"]
+STATEMENT_DEBIT_TYPES = ["IN", "CS", "JD", "INT"]
+
+
+def statement_amount(transaction_type, amount):
+    """A transaction's effect on the balance: credits negative, debits positive."""
+    amount = Decimal(amount or 0)
+    if transaction_type in STATEMENT_CREDIT_TYPES:
+        return -abs(amount)
+    if transaction_type in STATEMENT_DEBIT_TYPES:
+        return abs(amount)
+    return amount
+
+
+def statement_amount_expression():
+    """statement_amount() as a database expression, for aggregates."""
+    from django.db.models import Case, DecimalField, Value, When
+    from django.db.models.functions import Abs
+
+    return Case(
+        When(transaction_type__in=STATEMENT_CREDIT_TYPES, then=Value(-1) * Abs("total_amount")),
+        When(transaction_type__in=STATEMENT_DEBIT_TYPES, then=Abs("total_amount")),
+        default=F("total_amount"),
+        output_field=DecimalField(max_digits=14, decimal_places=2),
+    )
+
 
 class DebtorService:
     """Service class for debtor operations."""
@@ -653,21 +682,26 @@ class DebtorService:
         if not end_date:
             end_date = date.today()
 
+        # Drafts were never posted and voids were cancelled - neither belongs
+        # on a statement or in its opening/closing balances.
+        statement_transactions = DebtorTransaction.objects.filter(
+            debtor=debtor
+        ).exclude(status__in=["draft", "void"])
+
         # Get transactions for period
-        transactions = DebtorTransaction.objects.filter(
-            debtor=debtor,
+        transactions = statement_transactions.filter(
             transaction_date__gte=start_date,
             transaction_date__lte=end_date,
-        ).order_by("transaction_date")
+        ).order_by("transaction_date", "id")
 
         # Calculate opening balance (transactions before start_date)
-        opening_transactions = DebtorTransaction.objects.filter(
-            debtor=debtor, transaction_date__lt=start_date
-        ).aggregate(total=Sum("total_amount"))
+        opening_transactions = statement_transactions.filter(
+            transaction_date__lt=start_date
+        ).aggregate(total=Sum(statement_amount_expression()))
         opening_balance = opening_transactions["total"] or Decimal("0.00")
 
         # Calculate closing balance
-        period_total = transactions.aggregate(total=Sum("total_amount"))[
+        period_total = transactions.aggregate(total=Sum(statement_amount_expression()))[
             "total"
         ] or Decimal("0.00")
         closing_balance = opening_balance + period_total
@@ -684,7 +718,273 @@ class DebtorService:
             "balance_120_days": debtor.d120,
             "balance_150_days": debtor.d150,
             "balance_180_days": debtor.d180,
+            "start_date": start_date,
+            "end_date": end_date,
         }
+
+    @staticmethod
+    def render_statement_html(
+        statement,
+        tenant=None,
+        message="",
+        *,
+        layout="pdf",
+        output="bbf",
+        open_items=None,
+        remittance=False,
+        footer="",
+        statement_date=None,
+        address="postal",
+        fragment=False,
+    ):
+        """
+        Render a statement dict (from get_debtor_statement) as a standalone
+        HTML document with inline styles, so the exact same output can be
+        printed from the browser and sent as an email body.
+
+        layout: "pdf" (shaded, for saving/emailing) or "standard" (plain,
+        for blank paper). output: "bbf" lists the period's transactions
+        from an opening balance; "open_item" lists `open_items` (dicts from
+        statements.open_items_for) instead. remittance: add a tear-off
+        remittance slip. footer: message printed under the statement.
+        statement_date: date printed on the statement (default: period
+        end). address: "postal" or "delivery". fragment: return only the
+        statement's markup (no <html> wrapper) so several can be joined.
+        """
+        from django.utils.html import escape, linebreaks
+
+        debtor = statement["debtor"]
+        type_labels = dict(DebtorTransaction.TRANSACTION_TYPE_CHOICES)
+        type_labels.update({"PY": "Payment", "DM": "Debit Memo", "CM": "Credit Memo"})
+        currency = escape(getattr(tenant, "currency_symbol", "") or "R")
+        plain = layout == "standard"
+        cell = "padding:4px 6px;border-bottom:1px solid #d1d5db" if plain else "padding:6px 8px;border-bottom:1px solid #e5e7eb"
+        num_cell = cell + ";text-align:right"
+        head = "padding:4px 6px;border-bottom:1px solid #111827" if plain else "padding:6px 8px;background:#f3f4f6"
+        open_item = output == "open_item"
+        printed_date = statement_date or statement["end_date"]
+
+        def money(value):
+            return f"{currency}{Decimal(value or 0):,.2f}"
+
+        def fmt_date(value):
+            if isinstance(value, str):
+                return escape(value)
+            return value.strftime("%d/%m/%Y") if value else ""
+
+        company = escape(
+            getattr(tenant, "company_name", "") or getattr(tenant, "name", "") or ""
+        )
+        company_lines = [
+            escape(line)
+            for line in (getattr(tenant, "company_address", "") or "").splitlines()
+            if line.strip()
+        ]
+        for label, attr in (("Tel", "phone"), ("Email", "email"), ("VAT No", "vat_number")):
+            value = getattr(tenant, attr, "") if tenant else ""
+            if value:
+                company_lines.append(f"{label}: {escape(value)}")
+
+        if address == "delivery":
+            address_fields = (
+                debtor.delivery_address1,
+                debtor.delivery_address2,
+                debtor.delivery_address3,
+                debtor.delivery_address4,
+            )
+        else:
+            address_fields = (
+                debtor.address_line1,
+                debtor.address_line2,
+                debtor.address_line3,
+                debtor.postal_code,
+            )
+        debtor_lines = [escape(line) for line in address_fields if line]
+
+        def txn_row(when, type_code, number, reference, amount, balance):
+            debit = money(amount) if amount > 0 else ""
+            credit = money(-amount) if amount < 0 else ""
+            type_label = escape(type_labels.get(type_code, type_code))
+            return (
+                f'<tr><td style="{cell}">{fmt_date(when)}</td>'
+                f'<td style="{cell}">{type_label}</td>'
+                f'<td style="{cell}">{escape(number or "")}</td>'
+                f'<td style="{cell}">{escape(reference or "")}</td>'
+                f'<td style="{num_cell}">{debit}</td>'
+                f'<td style="{num_cell}">{credit}</td>'
+                f'<td style="{num_cell}">{money(balance)}</td></tr>'
+            )
+
+        if open_item:
+            # Outstanding items only; with none on file (a balance-forward
+            # account) the whole balance is shown as brought forward.
+            items = open_items or []
+            running = Decimal("0")
+            rows = []
+            for item in items:
+                running += item["amount"]
+                rows.append(
+                    txn_row(item["date"], item["type"], item["number"], "", item["amount"], running)
+                )
+            if not items:
+                running = Decimal(statement["closing_balance"] or 0)
+                rows.append(
+                    f'<tr><td style="{cell}">{fmt_date(statement["end_date"])}</td>'
+                    f'<td style="{cell}" colspan="5"><strong>Balance brought forward</strong></td>'
+                    f'<td style="{num_cell}"><strong>{money(running)}</strong></td></tr>'
+                )
+            amount_due = running
+            balance_label = "Amount due"
+        else:
+            running = Decimal(statement["opening_balance"] or 0)
+            rows = [
+                f'<tr><td style="{cell}">{fmt_date(statement["start_date"])}</td>'
+                f'<td style="{cell}" colspan="3"><strong>Opening balance</strong></td>'
+                f'<td style="{cell}"></td><td style="{cell}"></td>'
+                f'<td style="{num_cell}"><strong>{money(running)}</strong></td></tr>'
+            ]
+            for txn in statement["transactions"]:
+                amount = statement_amount(txn.transaction_type, txn.total_amount)
+                running += amount
+                rows.append(
+                    txn_row(
+                        txn.transaction_date,
+                        txn.transaction_type,
+                        txn.transaction_number,
+                        txn.customer_reference or txn.order_number,
+                        amount,
+                        running,
+                    )
+                )
+            if not statement["transactions"]:
+                rows.append(
+                    f'<tr><td style="{cell};color:#6b7280;text-align:center" colspan="7">'
+                    "No transactions in this period</td></tr>"
+                )
+            amount_due = Decimal(statement["closing_balance"] or 0)
+            balance_label = "Closing balance"
+
+        ageing = [
+            ("Current", statement["current_balance"]),
+            ("30 Days", statement["balance_30_days"]),
+            ("60 Days", statement["balance_60_days"]),
+            ("90 Days", statement["balance_90_days"]),
+            ("120 Days", statement["balance_120_days"]),
+            ("150 Days", statement["balance_150_days"]),
+            ("180+ Days", statement["balance_180_days"]),
+        ]
+        ageing_head = "".join(
+            f'<th style="{head};font-size:12px">{label}</th>' for label, _ in ageing
+        )
+        ageing_cells = "".join(
+            f'<td style="padding:6px 8px;text-align:center">{money(value)}</td>'
+            for _, value in ageing
+        )
+        message_html = (
+            f'<div style="margin-bottom:16px">{linebreaks(escape(message))}</div>'
+            if message
+            else ""
+        )
+        company_block = "<br>".join(company_lines)
+        debtor_block = "<br>".join(debtor_lines)
+        body_rows = "".join(rows)
+        total_style = "padding:8px;text-align:right;font-weight:bold;border-top:2px solid #111827"
+        muted = "#111827" if plain else "#4b5563"
+        if open_item:
+            balances_block = f"<div>Amount due: <strong>{money(amount_due)}</strong></div>"
+            period_line = ""
+        else:
+            balances_block = (
+                f'<div>Opening balance: {money(statement["opening_balance"])}</div>'
+                f"<div>Closing balance: <strong>{money(amount_due)}</strong></div>"
+            )
+            period_line = (
+                f'<div>Period: {fmt_date(statement["start_date"])} &ndash; '
+                f'{fmt_date(statement["end_date"])}</div>'
+            )
+        footer_html = (
+            f'<div style="margin-top:20px;padding-top:8px;border-top:1px solid #d1d5db">'
+            f"{linebreaks(escape(footer))}</div>"
+            if footer
+            else ""
+        )
+        remittance_html = ""
+        if remittance:
+            remit_cell = "padding:6px 8px;border:1px solid #111827"
+            remittance_html = f"""
+  <div style="margin-top:24px;border-top:2px dashed #6b7280;padding-top:12px;page-break-inside:avoid">
+    <div style="font-weight:bold;margin-bottom:8px">REMITTANCE ADVICE &ndash; please return with your payment</div>
+    <table style="width:100%;border-collapse:collapse">
+      <tr><td style="{remit_cell}">Pay to</td><td style="{remit_cell}">{company}</td>
+          <td style="{remit_cell}">Statement date</td><td style="{remit_cell}">{fmt_date(printed_date)}</td></tr>
+      <tr><td style="{remit_cell}">Account</td><td style="{remit_cell}">{debtor.dno} &ndash; {escape(debtor.dname)}</td>
+          <td style="{remit_cell}">Amount due</td><td style="{remit_cell};font-weight:bold">{money(amount_due)}</td></tr>
+      <tr><td style="{remit_cell}">Amount paid</td><td style="{remit_cell}"></td>
+          <td style="{remit_cell}">Date paid</td><td style="{remit_cell}"></td></tr>
+    </table>
+  </div>"""
+
+        body = f"""
+  {message_html}
+  <table style="width:100%;border-collapse:collapse;margin-bottom:20px"><tr>
+    <td style="vertical-align:top">
+      <div style="font-size:18px;font-weight:bold">{company}</div>
+      <div style="color:{muted}">{company_block}</div>
+    </td>
+    <td style="vertical-align:top;text-align:right">
+      <div style="font-size:22px;font-weight:bold">STATEMENT</div>
+      <div>Statement date: {fmt_date(printed_date)}</div>
+      {period_line}
+    </td>
+  </tr></table>
+  <table style="width:100%;border-collapse:collapse;margin-bottom:20px"><tr>
+    <td style="vertical-align:top">
+      <div style="font-weight:bold">{escape(debtor.dname)}</div>
+      <div style="color:{muted}">{debtor_block}</div>
+    </td>
+    <td style="vertical-align:top;text-align:right">
+      <div>Account: <strong>{debtor.dno}</strong></div>
+      {balances_block}
+    </td>
+  </tr></table>
+  <table style="width:100%;border-collapse:collapse">
+    <thead><tr>
+      <th style="{head};text-align:left">Date</th>
+      <th style="{head};text-align:left">Type</th>
+      <th style="{head};text-align:left">Ref No</th>
+      <th style="{head};text-align:left">Reference</th>
+      <th style="{head};text-align:right">Debit</th>
+      <th style="{head};text-align:right">Credit</th>
+      <th style="{head};text-align:right">Balance</th>
+    </tr></thead>
+    <tbody>{body_rows}</tbody>
+    <tfoot><tr>
+      <td colspan="6" style="{total_style}">{balance_label}</td>
+      <td style="{total_style}">{money(amount_due)}</td>
+    </tr></tfoot>
+  </table>
+  <h3 style="margin:24px 0 8px;font-size:14px">Account ageing</h3>
+  <table style="width:100%;border-collapse:collapse;border:1px solid {'#111827' if plain else '#e5e7eb'}">
+    <tr>{ageing_head}</tr><tr>{ageing_cells}</tr>
+  </table>
+  {footer_html}
+  {remittance_html}"""
+
+        if fragment:
+            return body
+        return DebtorService.wrap_statement_html(body, title=f"Statement {debtor.dno}", layout=layout)
+
+    @staticmethod
+    def wrap_statement_html(body, title="Statements", layout="pdf"):
+        """Wrap one or more statement fragments in a printable HTML page."""
+        from django.utils.html import escape
+
+        font = "'Courier New',Courier,monospace" if layout == "standard" else "Arial,Helvetica,sans-serif"
+        return f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>{escape(title)}</title>
+<style>@media print {{ .statement-page {{ page-break-after: always; }} .statement-page:last-child {{ page-break-after: auto; }} }}</style>
+</head>
+<body style="font-family:{font};color:#111827;font-size:13px;margin:0;padding:24px">{body}</body></html>"""
 
     @staticmethod
     @transaction.atomic

@@ -29,8 +29,9 @@ export default function CashSaleDetailPage() {
   const [error, setError] = useState<string | null>(null);
 
   // Manual §4 "Cash Sale" note: "To convert a Cash Sale into an Account
-  // Sale, press [Page Down] at the Tender Routine." Only offered while the
-  // sale hasn't been posted/cancelled yet.
+  // Sale, press [Page Down] at the Tender Routine." Sales are posted on
+  // save, so this is offered until cancelled; converting reverses the
+  // sale's stock and till totals server-side.
   const [convertDialogOpen, setConvertDialogOpen] = useState(false);
   const [selectedDebtor, setSelectedDebtor] = useState<{ account_number: string; name: string } | null>(null);
   const [converting, setConverting] = useState(false);
@@ -133,7 +134,7 @@ export default function CashSaleDetailPage() {
             </div>
           </div>
           <div className="flex gap-2">
-            {!sale.is_posted && !sale.is_cancelled && (
+            {!sale.is_cancelled && (
               <Button
                 variant="outline"
                 onClick={() => {

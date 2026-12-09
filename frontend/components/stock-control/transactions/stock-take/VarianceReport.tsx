@@ -35,8 +35,9 @@ export default function VarianceReport({ onBack }: VarianceReportProps) {
   const calculateTotals = () => {
     if (!varianceItems) return { quantity: 0, value: 0 };
     return {
-      quantity: varianceItems.reduce((sum: number, item: any) => sum + (item.variance_quantity || 0), 0),
-      value: varianceItems.reduce((sum: number, item: any) => sum + (item.variance_value || 0), 0),
+      // DRF DecimalFields arrive as strings — coerce, or `+` concatenates.
+      quantity: varianceItems.reduce((sum: number, item: any) => sum + (Number(item.variance_quantity) || 0), 0),
+      value: varianceItems.reduce((sum: number, item: any) => sum + (Number(item.variance_value) || 0), 0),
     };
   };
 
@@ -91,14 +92,14 @@ export default function VarianceReport({ onBack }: VarianceReportProps) {
                   <tr key={index} className={`border-b ${item.variance_quantity < 0 ? 'bg-red-50' : 'bg-green-50'}`}>
                     <td className="px-4 py-2 font-medium">{item.stock_item_detail?.stock_code ?? item.stock_item}</td>
                     <td className="px-4 py-2">{item.stock_item_detail?.description ?? ''}</td>
-                    <td className="text-right px-4 py-2">{item.quantity_on_hand.toFixed(2)}</td>
-                    <td className="text-right px-4 py-2">{item.quantity_counted.toFixed(2)}</td>
-                    <td className={`text-right px-4 py-2 font-semibold ${item.variance_quantity < 0 ? 'text-red-600' : 'text-green-600'}`}>
-                      {item.variance_quantity.toFixed(2)}
+                    <td className="text-right px-4 py-2">{Number(item.quantity_on_hand || 0).toFixed(2)}</td>
+                    <td className="text-right px-4 py-2">{Number(item.quantity_counted || 0).toFixed(2)}</td>
+                    <td className={`text-right px-4 py-2 font-semibold ${Number(item.variance_quantity) < 0 ? 'text-red-600' : 'text-green-600'}`}>
+                      {Number(item.variance_quantity || 0).toFixed(2)}
                     </td>
-                    <td className="text-right px-4 py-2">R {item.cost_price_at_count.toFixed(2)}</td>
-                    <td className={`text-right px-4 py-2 font-semibold ${item.variance_value < 0 ? 'text-red-600' : 'text-green-600'}`}>
-                      R {item.variance_value.toFixed(2)}
+                    <td className="text-right px-4 py-2">R {Number(item.cost_price_at_count || 0).toFixed(2)}</td>
+                    <td className={`text-right px-4 py-2 font-semibold ${Number(item.variance_value) < 0 ? 'text-red-600' : 'text-green-600'}`}>
+                      R {Number(item.variance_value || 0).toFixed(2)}
                     </td>
                   </tr>
                 ))}

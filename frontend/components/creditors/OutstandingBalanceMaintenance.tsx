@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Supplier, 
   OutstandingBalance, 
@@ -9,8 +9,18 @@ import {
 import OutstandingBalanceForm from './OutstandingBalanceForm';
 import type { MaybeAxiosError } from '@/lib/types/errors';
 
+export type TakeOnOrder = 'account' | 'name';
+
+const TAKE_ON_ORDER_KEY = 'creditors.balanceTakeOnOrder';
+
+const compareText = (a: string | undefined | null, b: string | undefined | null) =>
+  (a || '').localeCompare(b || '', undefined, { numeric: true, sensitivity: 'base' });
+
 export default function OutstandingBalanceMaintenance() {
   const api = useCreditorsAPI();
+  const [takeOnOrder, setTakeOnOrder] = useState<TakeOnOrder>('account');
+  const [defaultCreditorId, setDefaultCreditorId] = useState<number | null>(null);
+  const [formKey, setFormKey] = useState(0);
   const [balances, setBalances] = useState<OutstandingBalance[]>([]);
   const [suppliers, setSuppliers] = useState<Supplier[]>([]);
   const [loading, setLoading] = useState(true);
@@ -23,9 +33,59 @@ export default function OutstandingBalanceMaintenance() {
   const [totalOutstanding, setTotalOutstanding] = useState<string | number>('0.00');
 
   useEffect(() => {
+    try {
+      const saved = localStorage.getItem(TAKE_ON_ORDER_KEY);
+      if (saved === 'account' || saved === 'name') setTakeOnOrder(saved);
+    } catch {
+      // storage unavailable - keep default order
+    }
     loadSuppliers();
     loadBalances();
   }, []);
+
+  const handleTakeOnOrderChange = (order: TakeOnOrder) => {
+    setTakeOnOrder(order);
+    try {
+      localStorage.setItem(TAKE_ON_ORDER_KEY, order);
+    } catch {
+      // ignore
+    }
+  };
+
+  const sortedSuppliers = useMemo(() => {
+    const list = [...suppliers];
+    list.sort((a, b) =>
+      takeOnOrder === 'name'
+        ? compareText(a.name, b.name) || compareText(a.supplier_number, b.supplier_number)
+        : compareText(a.supplier_number, b.supplier_number) || compareText(a.name, b.name)
+    );
+    return list;
+  }, [suppliers, takeOnOrder]);
+
+  const sortedBalances = useMemo(() => {
+    const numberById = new Map(suppliers.map(s => [s.id, s.supplier_number]));
+    const accountNo = (b: OutstandingBalance) =>
+      b.supplier_account_number || numberById.get(b.creditor) || '';
+    const list = [...balances];
+    list.sort((a, b) =>
+      takeOnOrder === 'name'
+        ? compareText(a.creditor_name, b.creditor_name) || compareText(accountNo(a), accountNo(b))
+        : compareText(accountNo(a), accountNo(b)) || compareText(a.creditor_name, b.creditor_name)
+    );
+    return list;
+  }, [balances, suppliers, takeOnOrder]);
+
+  const supplierLabel = (s: Supplier) =>
+    takeOnOrder === 'name' ? `${s.name} (${s.supplier_number})` : `${s.supplier_number} - ${s.name}`;
+
+  /** Next supplier after `afterId` in take-on order that has no captured balance yet. */
+  const nextSupplierId = (afterId: number | null, captured: Set<number>) => {
+    const start = afterId ? sortedSuppliers.findIndex(s => s.id === afterId) + 1 : 0;
+    for (let i = start; i < sortedSuppliers.length; i++) {
+      if (!captured.has(sortedSuppliers[i].id)) return sortedSuppliers[i].id;
+    }
+    return null;
+  };
 
   const loadSuppliers = async () => {
     try {
@@ -91,10 +151,23 @@ export default function OutstandingBalanceMaintenance() {
     }
   };
 
-  const handleFormSuccess = () => {
-    setShowForm(false);
+  const handleFormSuccess = (savedCreditorId?: number) => {
+    const wasNew = !selectedBalance;
     setSelectedBalance(null);
     loadBalances();
+    if (wasNew && savedCreditorId) {
+      // Continue the take-on: open the form on the next supplier in order.
+      const captured = new Set(balances.map(b => b.creditor));
+      captured.add(savedCreditorId);
+      const next = nextSupplierId(savedCreditorId, captured);
+      if (next) {
+        setDefaultCreditorId(next);
+        setFormKey(k => k + 1);
+        setShowForm(true);
+        return;
+      }
+    }
+    setShowForm(false);
   };
 
   const handleEdit = (balance: OutstandingBalance) => {
@@ -104,6 +177,8 @@ export default function OutstandingBalanceMaintenance() {
 
   const handleCreateNew = () => {
     setSelectedBalance(null);
+    setDefaultCreditorId(nextSupplierId(null, new Set(balances.map(b => b.creditor))));
+    setFormKey(k => k + 1);
     setShowForm(true);
   };
 
@@ -123,6 +198,35 @@ export default function OutstandingBalanceMaintenance() {
         </button>
       </div>
 
+      {/* Take-on order */}
+      <div className="bg-white rounded-lg shadow p-4 flex flex-wrap items-center gap-4">
+        <span className="text-sm font-medium text-gray-700">
+          Which order would you like to do the take-on?
+        </span>
+        <div className="inline-flex rounded-md border border-gray-300 overflow-hidden">
+          {([
+            ['account', 'By Account Number'],
+            ['name', 'By Name'],
+          ] as const).map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              onClick={() => handleTakeOnOrderChange(value)}
+              className={`px-4 py-2 text-sm font-medium transition-colors ${
+                takeOnOrder === value
+                  ? 'bg-blue-600 text-white'
+                  : 'bg-white text-gray-700 hover:bg-gray-50'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs text-gray-500">
+          After each capture the next supplier in this order is selected automatically.
+        </span>
+      </div>
+
       {/* Summary Section */}
       <div className="bg-gradient-to-r from-blue-50 to-blue-100 border border-blue-200 rounded-lg p-4">
         <div className="text-sm font-semibold text-blue-600 uppercase tracking-wide mb-1">Total Outstanding</div>
@@ -139,7 +243,10 @@ export default function OutstandingBalanceMaintenance() {
             {selectedBalance ? 'Edit Outstanding Balance' : 'Capture Outstanding Balance'}
           </h3>
           <OutstandingBalanceForm
-            suppliers={suppliers}
+            key={selectedBalance?.id ? `edit-${selectedBalance.id}` : `new-${formKey}`}
+            suppliers={sortedSuppliers}
+            supplierLabel={supplierLabel}
+            defaultCreditorId={defaultCreditorId ?? undefined}
             balance={selectedBalance || undefined}
             onSuccess={handleFormSuccess}
             onCancel={() => {
@@ -163,9 +270,9 @@ export default function OutstandingBalanceMaintenance() {
               className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
             >
               <option value="">All Suppliers</option>
-              {suppliers.map(supplier => (
-                <option key={supplier.account_number} value={supplier.account_number}>
-                  {supplier.account_number} - {supplier.name}
+              {sortedSuppliers.map(supplier => (
+                <option key={supplier.id} value={supplier.id}>
+                  {supplierLabel(supplier)}
                 </option>
               ))}
             </select>
@@ -234,10 +341,14 @@ export default function OutstandingBalanceMaintenance() {
               </tr>
             </thead>
             <tbody>
-              {balances.map((balance) => (
+              {sortedBalances.map((balance) => (
                 <tr key={balance.id} className="border-b border-gray-200 hover:bg-gray-50">
                   <td className="px-4 py-3 text-sm text-gray-900">
-                    {balance.creditor_name}
+                    {balance.supplier_account_number
+                      ? takeOnOrder === 'name'
+                        ? `${balance.creditor_name} (${balance.supplier_account_number})`
+                        : `${balance.supplier_account_number} - ${balance.creditor_name}`
+                      : balance.creditor_name}
                   </td>
                   <td className="px-4 py-3 text-sm text-gray-900">
                     {balance.transaction_number}

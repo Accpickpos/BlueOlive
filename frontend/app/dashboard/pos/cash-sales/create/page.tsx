@@ -4,14 +4,17 @@ import { useState, useEffect } from 'react';
 import { useAuth } from '@/lib/useAuth';
 import { usePOSAPI, LineItem, TenderData, CashSaleCreateData } from '@/lib/posApi';
 import { useRouter } from 'next/navigation';
+import { useQueryClient } from '@tanstack/react-query';
 import { StockItemPicker, GPBadge } from '@/components/pos';
+import { toLocalISODate } from '@/lib/localDate';
 export default function CreateCashSale() {
   const { user } = useAuth();
   const router = useRouter();
+  const queryClient = useQueryClient();
   const posAPI = usePOSAPI(user?.tenant?.slug);
 
   const [formData, setFormData] = useState({
-    sale_date: new Date().toISOString().split('T')[0],
+    sale_date: toLocalISODate(),
     notes: '',
   });
 
@@ -29,10 +32,13 @@ export default function CreateCashSale() {
   // Track cost prices for GP calculation (not sent to backend)
   const [costPrices, setCostPrices] = useState<{ [key: number]: number }>({});
 
-  const [tenders, setTenders] = useState<TenderData[]>([
+  // amountText holds what the user is typing so the field can be empty
+  // (no stuck "0"); amount is the parsed number used for totals/submit.
+  const [tenders, setTenders] = useState<(TenderData & { amountText?: string })[]>([
     {
       tender_type: 'CASH',
       amount: 0,
+      amountText: '',
     },
   ]);
 
@@ -68,7 +74,8 @@ export default function CreateCashSale() {
 
     // Calculate change
     const tenderTotal = tenders.reduce((sum, t) => sum + (t.amount || 0), 0);
-    setChange(tenderTotal - newTotals.total);
+    // Round to cents so float noise (e.g. 5641.969999) doesn't skew the result
+    setChange(Math.round((tenderTotal - newTotals.total) * 100) / 100);
   }, [lineItems, tenders]);
 
   const addLineItem = () => {
@@ -101,6 +108,7 @@ export default function CreateCashSale() {
       {
         tender_type: 'CASH',
         amount: 0,
+        amountText: '',
       },
     ]);
   };
@@ -128,8 +136,7 @@ export default function CreateCashSale() {
       return;
     }
 
-    const tenderTotal = tenders.reduce((sum, t) => sum + (t.amount || 0), 0);
-    if (tenderTotal < totals.total) {
+    if (change < 0) {
       setError('Tender amount must be at least equal to the total');
       return;
     }
@@ -141,7 +148,7 @@ export default function CreateCashSale() {
       const saleData: CashSaleCreateData = {
         sale_date: formData.sale_date,
         lines: lineItems,
-        tenders: tenders,
+        tenders: tenders.map(({ amountText, ...t }) => t),
         notes: formData.notes,
       };
 
@@ -149,7 +156,13 @@ export default function CreateCashSale() {
       
       const result = await posAPI.createCashSale(saleData);
       console.log('Cash Sale created, result:', result);
-      
+
+      // The sale is posted on create, so stock on hand just changed —
+      // refresh any cached stock views immediately instead of waiting for
+      // their next poll.
+      queryClient.invalidateQueries({ queryKey: ['stock-on-hand'] });
+      queryClient.invalidateQueries({ queryKey: ['stock-items'] });
+
       // Get the sale ID - could be 'id' or 'pk' or the sale_number
       const saleId = result.id || result.pk || result.sale_number;
       console.log('Sale ID:', saleId);
@@ -420,10 +433,18 @@ export default function CreateCashSale() {
                     </label>
                     <input
                       type="number"
-                      value={tender.amount}
-                      onChange={(e) =>
-                        updateTender(index, 'amount', Number(e.target.value))
-                      }
+                      value={tender.amountText ?? ''}
+                      placeholder="0.00"
+                      onChange={(e) => {
+                        const text = e.target.value;
+                        const updated = [...tenders];
+                        updated[index] = {
+                          ...updated[index],
+                          amountText: text,
+                          amount: text === '' ? 0 : Number(text) || 0,
+                        };
+                        setTenders(updated);
+                      }}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg text-right"
                       min="0"
                       step="0.01"
@@ -473,10 +494,17 @@ export default function CreateCashSale() {
                 <span>Total:</span>
                 <span>{totals.total.toFixed(2)}</span>
               </div>
-              <div className="flex justify-between font-semibold text-green-600">
-                <span>Change:</span>
-                <span>{change >= 0 ? change.toFixed(2) : '(' + Math.abs(change).toFixed(2) + ')'}</span>
-              </div>
+              {change >= 0 ? (
+                <div className="flex justify-between font-semibold text-green-600">
+                  <span>Change:</span>
+                  <span>{change.toFixed(2)}</span>
+                </div>
+              ) : (
+                <div className="flex justify-between font-semibold text-red-600">
+                  <span>Amount Due:</span>
+                  <span>{Math.abs(change).toFixed(2)}</span>
+                </div>
+              )}
             </div>
           </div>
 

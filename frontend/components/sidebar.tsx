@@ -144,7 +144,7 @@ const menuConfig = [
       { type: "link", name: "Payout", href: "/dashboard/pos/payout", icon: DollarSign },
       { type: "link", name: "Job Costing", href: "/dashboard/pos/job-costing", icon: Layers },
       { type: "link", name: "Quotes", href: "/dashboard/pos/quotes", icon: ClipboardList },
-      { type: "link", name: "Laybays", href: "/dashboard/pos/laybays", icon: Banknote },
+      { type: "link", name: "Laybyes", href: "/dashboard/pos/laybyes", icon: Banknote },
       { type: "link", name: "Repair Controls", href: "/dashboard/pos/repair-controls", icon: Wrench },
       { type: "link", name: "Cheque Cashing", href: "/dashboard/pos/cheque-cashing", icon: CreditCard },
       { type: "link", name: "Transaction Query", href: "/dashboard/pos/transaction-query", icon: Search },

@@ -36,8 +36,8 @@ export default function StockValuation({ onBack }: StockValuationProps) {
   const calculateValuation = () => {
     if (!valuationItems) return 0;
     return valuationItems.reduce((total: number, item: any) => {
-      const qty = valuationType === 'actual' ? item.quantity_on_hand : item.quantity_counted;
-      return total + qty * item.cost_price_at_count;
+      const qty = Number(valuationType === 'actual' ? item.quantity_on_hand : item.quantity_counted) || 0;
+      return total + qty * (Number(item.cost_price_at_count) || 0);
     }, 0);
   };
 
@@ -101,14 +101,16 @@ export default function StockValuation({ onBack }: StockValuationProps) {
               </thead>
               <tbody>
                 {valuationItems?.map((item: any, index: number) => {
-                  const qty = valuationType === 'actual' ? item.quantity_on_hand : item.quantity_counted;
-                  const value = qty * item.cost_price_at_count;
+                  // DRF DecimalFields arrive as strings — coerce before formatting.
+                  const qty = Number(valuationType === 'actual' ? item.quantity_on_hand : item.quantity_counted) || 0;
+                  const costPrice = Number(item.cost_price_at_count) || 0;
+                  const value = qty * costPrice;
                   return (
                     <tr key={index} className="border-b hover:bg-gray-50">
                       <td className="px-4 py-2 font-medium">{item.stock_item?.stock_code}</td>
                       <td className="px-4 py-2">{item.stock_item?.description}</td>
                       <td className="text-right px-4 py-2">{qty.toFixed(2)}</td>
-                      <td className="text-right px-4 py-2">R {item.cost_price_at_count.toFixed(2)}</td>
+                      <td className="text-right px-4 py-2">R {costPrice.toFixed(2)}</td>
                       <td className="text-right px-4 py-2 font-semibold">R {value.toFixed(2)}</td>
                     </tr>
                   );
