@@ -14,6 +14,25 @@ from tenancy.utils import register_tenant_connection
 
 logger = logging.getLogger(__name__)
 
+# Pre-auth endpoints that skip JWT auth and CSRF here (their views are
+# @csrf_exempt and AllowAny). Matched as a path SUFFIX only - never as a
+# substring - so e.g. "/auth/login/" can't exempt "/auth/login/../shops/" or
+# "/x/auth/login/y". Don't add authenticated, state-changing endpoints here:
+# with SameSite=None auth cookies that turns them into CSRF targets.
+PUBLIC_AUTH_PATH_SUFFIXES = (
+    "/auth/signup/",
+    "/auth/login/",
+    "/auth/csrf/",
+    "/auth/token/refresh/",
+    "/auth/logout/",
+    "/auth/unified-login/",
+    "/auth/support-login/exchange/",
+)
+
+
+def _is_public_auth_path(path):
+    return path.endswith(PUBLIC_AUTH_PATH_SUFFIXES)
+
 
 class TenantJWTAuthentication(JWTAuthentication):
     """
@@ -81,59 +100,29 @@ class TenantJWTAuthentication(JWTAuthentication):
         # Define public auth endpoints that don't require CSRF validation
         # These endpoints use @csrf_exempt at the view level
         # Use full path for matching since request.path includes /api/v1/ prefix
-        public_auth_paths = [
-            "/users/auth/signup/",
-            "/users/auth/login/",
-            "/users/auth/csrf/",
-            "/users/auth/token/refresh/",
-            "/users/auth/logout/",
-            "/users/auth/unified-login/",
-            "/users/auth/support-login/exchange/",
-            "/auth/signup/",
-            "/auth/login/",
-            "/auth/csrf/",
-            "/auth/token/refresh/",
-            "/auth/logout/",
-            "/auth/unified-login/",
-            "/auth/support-login/exchange/",
-            # Shop creation endpoint - JWT authentication is sufficient
-            "/tenants/shops/",
-            "/tenants/shops",
-            "/shops/",
-            "/shops",
-        ]
-
         # Check if this is a public auth endpoint
-        request_path = request.path
-        for path in public_auth_paths:
-            if request_path.endswith(path) or path in request_path:
-                if settings.DEBUG:
-                    logger.debug(
-                        f"Skipping CSRF validation for public auth endpoint: {request_path}"
-                    )
-                return True
+        if _is_public_auth_path(request.path):
+            if settings.DEBUG:
+                logger.debug(
+                    f"Skipping CSRF validation for public auth endpoint: {request.path}"
+                )
+            return True
 
-        # Check if this is a state-changing request
         # Check if this is a state-changing request
         method = request.method
         if method in self.SAFE_METHODS:
             # Safe methods don't require CSRF validation
             return True
 
-        # For state-changing methods, check CSRF token
-        # Try multiple sources for CSRF token
-        csrf_token = None
-
-        # 1. Check X-CSRFToken header (common for AJAX)
+        # For state-changing methods the token must come from something a
+        # cross-site page can't make the browser send on its own: the
+        # X-CSRFToken header, or (form posts) the csrfmiddlewaretoken field.
+        # NEVER fall back to the csrftoken cookie itself - the browser attaches
+        # it automatically, so comparing it to itself proves nothing.
         csrf_token = request.headers.get("X-CSRFToken") or request.META.get(
             "HTTP_X_CSRFTOKEN"
         )
 
-        # 2. Check CSRF cookie
-        if not csrf_token:
-            csrf_token = request.COOKIES.get("csrftoken")
-
-        # 3. Check request body (as fallback)
         if not csrf_token:
             csrf_token = request.POST.get("csrfmiddlewaretoken")
 
@@ -193,30 +182,12 @@ class TenantJWTAuthentication(JWTAuthentication):
         Raises AuthenticationFailed if authentication is attempted but fails.
         """
         # Skip authentication entirely for public auth endpoints
-        public_auth_paths = [
-            "/users/auth/signup/",
-            "/users/auth/login/",
-            "/users/auth/csrf/",
-            "/users/auth/token/refresh/",
-            "/users/auth/logout/",
-            "/users/auth/unified-login/",
-            "/users/auth/support-login/exchange/",
-            "/auth/signup/",
-            "/auth/login/",
-            "/auth/csrf/",
-            "/auth/token/refresh/",
-            "/auth/logout/",
-            "/auth/unified-login/",
-            "/auth/support-login/exchange/",
-        ]
-        request_path = request.path
-        for path in public_auth_paths:
-            if request_path.endswith(path) or path in request_path:
-                if settings.DEBUG:
-                    logger.debug(
-                        f"Skipping authentication for public endpoint: {request_path}"
-                    )
-                return None
+        if _is_public_auth_path(request.path):
+            if settings.DEBUG:
+                logger.debug(
+                    f"Skipping authentication for public endpoint: {request.path}"
+                )
+            return None
 
         if settings.DEBUG:
             logger.debug(f"Authentication attempt on: {request.path}")

@@ -38,7 +38,8 @@ class ShopUserSerializer(serializers.ModelSerializer):
             "is_staff",
             "date_joined",
         ]
-        read_only_fields = ["id", "date_joined", "tenant_name", "shops"]
+        # is_staff is derived from role in ShopUser.save(); never client-writable.
+        read_only_fields = ["id", "date_joined", "tenant_name", "shops", "is_staff"]
         extra_kwargs = {
             "password": {"write_only": True},
             "tenant_id": {"read_only": True},  # Set automatically from context
