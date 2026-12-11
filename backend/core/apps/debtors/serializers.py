@@ -593,7 +593,11 @@ class DebtorCreateUpdateSerializer(serializers.Serializer):
             return
 
         users = get_user_model().objects.filter(id=user_id, is_active=True)
-        if current_user and current_user.is_authenticated and not current_user.is_superuser:
+        if (
+            current_user
+            and current_user.is_authenticated
+            and not current_user.is_superuser
+        ):
             users = users.filter(tenant_id=current_user.tenant_id)
         user = users.first()
         if user is None:

@@ -2,7 +2,7 @@
 
 import { useState, useCallback, useRef, useEffect } from 'react';
 import { useAuthContext, Shop as AuthShop } from '@/lib/AuthContext';
-import { api } from '@/lib/api';
+import { api, fetchCSRFToken } from '@/lib/api';
 import { ENDPOINTS } from '@/lib/api-config';
 
 // ============================================================
@@ -686,10 +686,14 @@ export default function ImportDataPage() {
 
       // Use fetch with streaming response
       const API_BASE = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+      // Raw fetch (for streaming) bypasses the axios interceptor, so send the
+      // CSRF header explicitly - the backend no longer accepts the cookie alone.
+      const csrfToken = await fetchCSRFToken();
       const response = await fetch(`${API_BASE}${ENDPOINTS.SAAS_ADMIN.IMPORT_EXECUTE}`, {
         method: 'POST',
         body: form,
         credentials: 'include',
+        headers: csrfToken ? { 'X-CSRFToken': csrfToken } : undefined,
       });
 
       if (!response.ok) {

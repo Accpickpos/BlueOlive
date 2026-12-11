@@ -9,14 +9,17 @@ from typing import Dict, List, Tuple
 
 from django.core.exceptions import ValidationError
 
+from .tax import vat_fraction_for_code
+
 logger = logging.getLogger(__name__)
 
 
 class CalculationService:
-    """Centralized service for all POS calculations."""
+    """Centralized service for all POS calculations.
 
-    VAT_RATE = Decimal("0.14")
-    TAXABLE_TAX_CODES = [1]
+    VAT rates come from the admin tax codes (see pos/tax.py); nothing here
+    assumes a rate.
+    """
 
     @staticmethod
     def calculate_line_totals(
@@ -35,12 +38,12 @@ class CalculationService:
             quantity: Item quantity
             unit_price: Price per unit
             discount_percentage: Discount as percentage (default 0)
-            tax_code: Tax category (1=taxable, others=exempt)
+            tax_code: Admin tax code number (TaxCode.code); 0 = no VAT
             cost_price: Cost to business (for profit calculation)
-            vat_rate: VAT rate as a percentage (e.g. 14 for 14%). Defaults to
-                CalculationService.VAT_RATE if not supplied — callers with a
-                per-line configurable rate (e.g. InvoiceLine.vat_rate) should
-                pass it explicitly.
+            vat_rate: VAT rate as a percentage (e.g. 15 for 15%), for lines
+                that keep their own rate (InvoiceLine.vat_rate, stamped from
+                the admin tax code when the line was created). When omitted
+                the rate is looked up from tax_code in the admin settings.
             quantize_places: Decimal exponent to round results to (default
                 cents). Callers whose model fields carry more precision
                 (e.g. InvoiceLine's 4dp fields) should pass Decimal('0.0001').
@@ -60,7 +63,7 @@ class CalculationService:
             rate = (
                 (Decimal(str(vat_rate)) / Decimal(100))
                 if vat_rate is not None
-                else CalculationService.VAT_RATE
+                else None
             )
         except Exception as e:
             raise ValidationError(f"Invalid numeric values: {str(e)}")
@@ -81,8 +84,10 @@ class CalculationService:
         line_total_before_vat = subtotal - discount_amount
 
         # VAT calculation
-        is_taxable = tax_code in CalculationService.TAXABLE_TAX_CODES
-        vat_amount = line_total_before_vat * rate if is_taxable else Decimal(0)
+        if rate is None:
+            rate = vat_fraction_for_code(tax_code)
+        is_taxable = rate > 0
+        vat_amount = line_total_before_vat * rate
 
         line_total = line_total_before_vat + vat_amount
         line_cost = quantity * cost_price

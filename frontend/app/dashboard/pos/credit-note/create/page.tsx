@@ -116,7 +116,6 @@ export default function CreateCreditNotePage() {
             description: item.description,
             quantity: item.qty,
             unit_price: item.price,
-            tax_code: 1,
           })),
       });
 

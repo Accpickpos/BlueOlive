@@ -25,10 +25,12 @@ import {
 import { DebtorPicker, StockItemPicker } from '@/components/pos';
 import type { MaybeAxiosError } from '@/lib/types/errors';
 import { toLocalISODate } from '@/lib/localDate';
+import { DEFAULT_TAX, NO_VAT_CODE, resolveTaxCode, taxCodeLabel, useTaxCodes } from '@/lib/taxCodes';
 
 export default function CreateInvoice() {
   const { user, isLoading: authLoading } = useAuth();
   const router = useRouter();
+  const { codes: taxCodes, defaultCode, rateFor } = useTaxCodes();
 
   // FIX 1: stabilise API instance with useRef pattern (same fix as list page)
   const posAPI = usePOSAPI(user?.tenant?.slug);
@@ -61,7 +63,7 @@ export default function CreateInvoice() {
     unit_price: 0,
     selling_price: 0,
     discount_percentage: 0,
-    tax_code: 1,
+    tax_code: DEFAULT_TAX,
     cost_price: 0,
   });
 
@@ -92,7 +94,7 @@ export default function CreateInvoice() {
       quantity: Number(currentItem.quantity) || 0,
       unit_price: Number(price),
       discount_percentage: Number(currentItem.discount_percentage) || 0,
-      tax_code: Number(currentItem.tax_code) ?? 1,
+      tax_code: resolveTaxCode(currentItem.tax_code, defaultCode),
       cost_price: Number(currentItem.cost_price) || 0,
     };
 
@@ -105,7 +107,7 @@ export default function CreateInvoice() {
       unit_price: 0,
       selling_price: 0,
       discount_percentage: 0,
-      tax_code: 1,
+      tax_code: DEFAULT_TAX,
       cost_price: 0,
     });
     setError(null);
@@ -124,8 +126,8 @@ export default function CreateInvoice() {
       const itemSubtotal = Number(item.quantity) * Number(item.unit_price || 0);
       const discount = itemSubtotal * (Number(item.discount_percentage || 0) / 100);
       const afterDiscount = itemSubtotal - discount;
-      // FIX 2: use 14% VAT to match backend, tax_code 1 = standard
-      const taxRate = Number(item.tax_code) === 1 ? 0.14 : 0;
+      // Rate from the line's admin tax code (Settings > Tax Codes).
+      const taxRate = rateFor(resolveTaxCode(item.tax_code, defaultCode));
       const tax = afterDiscount * taxRate;
       subtotal += itemSubtotal;
       totalDiscount += discount;
@@ -185,7 +187,7 @@ export default function CreateInvoice() {
           quantity: Number(item.quantity),
           unit_price: Number(item.unit_price || 0),
           discount_percentage: Number(item.discount_percentage || 0),
-          tax_code: Number(item.tax_code ?? 1),
+          tax_code: resolveTaxCode(item.tax_code, defaultCode),
           cost_price: Number(item.cost_price || 0),
         })),
       };
@@ -413,12 +415,7 @@ export default function CreateInvoice() {
                         unit_price:    Number(item.selling_price || 0),
                         selling_price: Number(item.selling_price || 0),
                         cost_price:    Number(item.cost_price || 0),
-                        // FIX 5: tax_code from stock item is already an integer; guard against string
-                        tax_code: typeof item.tax_code === 'number'
-                          ? item.tax_code
-                          : item.tax_code_detail?.code === 'STANDARD' ? 1
-                          : item.tax_code_detail?.code === 'REDUCED'  ? 2
-                          : 0,
+                        tax_code: item.tax_code_number ?? defaultCode,
                         quantity: 1,
                         discount_percentage: 0,
                       });
@@ -485,12 +482,16 @@ export default function CreateInvoice() {
                   <div className="space-y-2">
                     <label className="text-sm font-medium">Tax Code</label>
                     <select
-                      value={Number(currentItem.tax_code) ?? 1}
+                      value={resolveTaxCode(currentItem.tax_code, defaultCode)}
                       onChange={(e) => setCurrentItem({ ...currentItem, tax_code: parseInt(e.target.value) })}
                       className="w-full px-3 py-2 border border-slate-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
-                      <option value={0}>Zero (0%)</option>
-                      <option value={1}>Standard (14%)</option>
+                      {taxCodes.map((c) => (
+                        <option key={c.code} value={c.code}>
+                          {taxCodeLabel(c)}
+                        </option>
+                      ))}
+                      <option value={NO_VAT_CODE}>No VAT</option>
                     </select>
                   </div>
                 </div>
@@ -529,7 +530,7 @@ export default function CreateInvoice() {
                           const base     = Number(item.quantity) * Number(item.unit_price || 0);
                           const disc     = base * (Number(item.discount_percentage || 0) / 100);
                           const net      = base - disc;
-                          const vat      = Number(item.tax_code) === 1 ? net * 0.14 : 0;
+                          const vat      = net * rateFor(resolveTaxCode(item.tax_code, defaultCode));
                           const total    = net + vat;
                           return (
                             <tr key={index} className="border-b hover:bg-slate-50">
@@ -639,7 +640,7 @@ export default function CreateInvoice() {
                       const base  = Number(item.quantity) * Number(item.unit_price || 0);
                       const disc  = base * (Number(item.discount_percentage || 0) / 100);
                       const net   = base - disc;
-                      const vat   = Number(item.tax_code) === 1 ? net * 0.14 : 0;
+                      const vat   = net * rateFor(resolveTaxCode(item.tax_code, defaultCode));
                       const total = net + vat;
                       return (
                         <div key={index} className="p-3 border-b last:border-b-0 bg-slate-50">
@@ -671,7 +672,7 @@ export default function CreateInvoice() {
                     <p className="font-semibold">R{totals.totalDiscount.toFixed(2)}</p>
                   </div>
                   <div>
-                    <p className="text-slate-600">VAT (14%)</p>
+                    <p className="text-slate-600">VAT</p>
                     <p className="font-semibold">R{totals.totalTax.toFixed(2)}</p>
                   </div>
                   <div>

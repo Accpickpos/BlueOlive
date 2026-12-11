@@ -91,9 +91,7 @@ def _account_number_key(number):
     return (0, int(number), "") if number.isdigit() else (1, 0, number)
 
 
-def _accounts_for_report(
-    qs, *, include_zero, sort, start_account="", stop_account=""
-):
+def _accounts_for_report(qs, *, include_zero, sort, start_account="", stop_account=""):
     """
     Accounts a report covers, in print order. The account range is inclusive.
     Raises ValueError for bad options.
@@ -538,8 +536,7 @@ def remittance_advices_report(request):
 
     entries = _entries_by_supplier([c.id for c in creditors], periods[0][1])
     advices = [
-        _remittance_advice(c, entries[c.id], periods, include_ageing)
-        for c in creditors
+        _remittance_advice(c, entries[c.id], periods, include_ageing) for c in creditors
     ]
     return Response(
         {
@@ -725,9 +722,7 @@ def _expense_months(year, last_month):
     for category_id in {key[0] for key in posted} | set(stored):
         balance = stored.get(category_id)
         months[category_id] = [
-            posted.get(
-                (category_id, m), balance.get_month(m) if balance else ZERO
-            )
+            posted.get((category_id, m), balance.get_month(m) if balance else ZERO)
             for m in range(1, last_month + 1)
         ]
     return months
@@ -1370,9 +1365,13 @@ def purchase_history_enquiry(request):
     month_fields = ("creditor_id", "creditor__supplier_number", "creditor__name")
 
     # Purchases (+)
-    purchase_models = (GoodsReceivedNote,) if stock_only else (
-        GoodsReceivedNote,
-        CreditorInvoice,
+    purchase_models = (
+        (GoodsReceivedNote,)
+        if stock_only
+        else (
+            GoodsReceivedNote,
+            CreditorInvoice,
+        )
     )
     value_field = "subtotal" if stock_only else "total_amount"
     for model in purchase_models:
@@ -1586,7 +1585,9 @@ def _entries_by_supplier(creditor_ids, start_date=None, end_date=None):
                 )
 
     legacy = _apply_date_range(
-        SupplierLedgerEntry.objects.filter(creditor__in=creditor_ids), start_date, end_date
+        SupplierLedgerEntry.objects.filter(creditor__in=creditor_ids),
+        start_date,
+        end_date,
     ).order_by()
     for e in legacy:
         if (e.creditor_id, e.transaction_type, e.transaction_number) in seen:
@@ -1848,7 +1849,9 @@ def individual_statement(request):
             y -= 1
         start_date = date_cls(y, m, 1)
     if start_date > end_date:
-        return Response({"detail": "start_date must be on or before end_date."}, status=400)
+        return Response(
+            {"detail": "start_date must be on or before end_date."}, status=400
+        )
 
     all_entries = _supplier_entries(creditor, None, end_date)
     opening = ZERO
@@ -2034,7 +2037,12 @@ def _control_movements(start_date, end_date=None):
     moves = {key: {"amount": ZERO, "count": 0} for key, _l, _e in _CONTROL_LINES}
     native_keys = set()
 
-    for model in (GoodsReceivedNote, CreditorInvoice, CreditorCreditNote, CreditorJournal):
+    for model in (
+        GoodsReceivedNote,
+        CreditorInvoice,
+        CreditorCreditNote,
+        CreditorJournal,
+    ):
         qs = _apply_date_range(model.objects.all(), start_date, end_date)
         for type_, number, total in qs.values_list(
             "transaction_type", "transaction_number", "total_amount"
@@ -2090,19 +2098,23 @@ def summary_control_enquiry(request):
     """
     today = _today()
     end_date = _parse_date(request.query_params.get("end_date")) or today
-    start_date = _parse_date(request.query_params.get("start_date")) or end_date.replace(
-        day=1
-    )
+    start_date = _parse_date(
+        request.query_params.get("start_date")
+    ) or end_date.replace(day=1)
     if start_date > end_date:
-        return Response({"detail": "start_date must be on or before end_date."}, status=400)
+        return Response(
+            {"detail": "start_date must be on or before end_date."}, status=400
+        )
 
-    control_now = Creditor.objects.aggregate(t=Sum("total_outstanding_balance"))[
-        "t"
-    ] or ZERO
+    control_now = (
+        Creditor.objects.aggregate(t=Sum("total_outstanding_balance"))["t"] or ZERO
+    )
 
     since_start = _control_movements(start_date)
     opening = control_now - _net_movement(since_start)
-    period = since_start if end_date >= today else _control_movements(start_date, end_date)
+    period = (
+        since_start if end_date >= today else _control_movements(start_date, end_date)
+    )
 
     lines = []
     running = opening
@@ -2159,7 +2171,5 @@ def expense_categories_list(request):
     qs = ExpenseCategory.objects.filter(
         is_active=True, category_type__in=["BOTH", "CREDITORS"]
     ).order_by("name")
-    results = [
-        {"id": c.id, "number": c.number, "category_name": c.name} for c in qs
-    ]
+    results = [{"id": c.id, "number": c.number, "category_name": c.name} for c in qs]
     return Response({"results": results})

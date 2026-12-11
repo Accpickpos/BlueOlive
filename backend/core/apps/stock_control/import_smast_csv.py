@@ -17,6 +17,7 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from tenancy.models import Shop, Tenant
+from tenancy.permissions import IsAdmin
 from tenancy.tenant_context import clear_current, set_current_shop, set_current_tenant
 from tenancy.utils import register_tenant_connection
 
@@ -318,7 +319,7 @@ def analyze_csv(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_csv(request):
     """
@@ -429,6 +430,11 @@ def import_csv(request):
             {"error": f"Shop {shop_id} not found in your tenant"},
             status=status.HTTP_403_FORBIDDEN,
         )
+
+    # Defence in depth on top of IsAdmin: the requester must be able to
+    # access this specific shop. 404 (not 403) so shop ids can't be probed.
+    if not request.user.can_access_shop(shop.id):
+        return Response({"error": "Shop not found"}, status=status.HTTP_404_NOT_FOUND)
 
     # --- Set schema context ---
     set_current_shop(shop.schema_name)

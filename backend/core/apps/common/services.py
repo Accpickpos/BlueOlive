@@ -15,6 +15,7 @@ Usage:
 from decimal import Decimal
 from typing import Any, Dict, List, Optional
 
+from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
@@ -320,10 +321,19 @@ class VATService(TenantService):
         }
 
     def get_vat_rate(self, tax_code_id: int) -> Decimal:
-        """Get VAT rate for a tax code."""
-        # This would typically fetch from settings
-        # Placeholder implementation
-        return Decimal("0.15")
+        """VAT rate (fraction) of an admin TaxCode row, by its id."""
+        from apps.settings.models import TaxCode
+
+        rate = (
+            TaxCode.objects.filter(pk=tax_code_id, is_active=True)
+            .values_list("rate", flat=True)
+            .first()
+        )
+        if rate is None:
+            raise ValidationError(
+                "That tax code is not set up. Add it under Admin > Settings > Tax Codes."
+            )
+        return Decimal(rate) / Decimal(100)
 
 
 class NumberSequenceService(TenantService):

@@ -82,9 +82,10 @@ class PlatformOwnerJWTAuthentication(BaseAuthentication):
         if request.method in self.SAFE_METHODS:
             return True
 
-        csrf_token = request.headers.get("X-CSRFToken") or request.COOKIES.get(
-            "csrftoken"
-        )
+        # Header only. Falling back to the csrftoken cookie would compare the
+        # cookie with itself - the browser attaches it automatically, so that
+        # proves nothing about who made the request.
+        csrf_token = request.headers.get("X-CSRFToken")
         expected_csrf = request.META.get("CSRF_COOKIE") or request.COOKIES.get(
             "csrftoken"
         )

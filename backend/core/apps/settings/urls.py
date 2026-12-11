@@ -11,6 +11,7 @@ from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
 from .api.import_api import ImportViewSet
+from .tax_views import TaxRatesView
 from .views import (
     APIKeyViewSet,
     CostingCategoryViewSet,
@@ -60,6 +61,7 @@ app_name = "settings"
 urlpatterns = [
     path("", include(router.urls)),
     path("email-document/", EmailDocumentView.as_view(), name="email-document"),
+    path("tax-rates/", TaxRatesView.as_view(), name="tax-rates"),
 ]
 
 

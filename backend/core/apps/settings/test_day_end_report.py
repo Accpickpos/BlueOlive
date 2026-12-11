@@ -15,7 +15,7 @@ from apps.pos.models import (
     Tender,
 )
 from apps.settings.day_end_report import build_report_text, collect
-from apps.settings.models import SalesDepartment, SystemConfiguration
+from apps.settings.models import SalesDepartment, SystemConfiguration, TaxCode
 from apps.settings.period_end_services import DayEndService
 from apps.stock_control.models import StockItem
 from django.contrib.auth import get_user_model
@@ -26,6 +26,7 @@ DAY = date(2026, 11, 24)
 
 class DayEndReportTests(TestCase):
     def setUp(self):
+        TaxCode.objects.create(code=1, description="Standard", rate=Decimal("15.00"))
         SystemConfiguration.objects.all().delete()
         SystemConfiguration.objects.create(shop_name="Trevor Smith Benoni")
         dept = SalesDepartment.objects.create(number=2, name="SPORTS")
@@ -40,11 +41,19 @@ class DayEndReportTests(TestCase):
         User = get_user_model()
         # John captures the invoice, Mary rings up the till transactions
         self.john = User.objects.create_user(
-            username="john", email="john@example.com", password="x", first_name="John", last_name="Abrahams",
+            username="john",
+            email="john@example.com",
+            password="x",  # nosec B105 B106 - test fixture password
+            first_name="John",
+            last_name="Abrahams",
             is_superuser=True,  # no tenant needed in tests
         )
         self.mary = User.objects.create_user(
-            username="mary", email="mary@example.com", password="x", first_name="Mary", last_name="Smith",
+            username="mary",
+            email="mary@example.com",
+            password="x",  # nosec B105 B106 - test fixture password
+            first_name="Mary",
+            last_name="Smith",
             is_superuser=True,
         )
 
@@ -60,40 +69,69 @@ class DayEndReportTests(TestCase):
             change_given=Decimal("5.00"),
         )
         CashSaleLine.objects.create(
-            cash_sale=sale, line_number=1, stock_code="BALL1", description="Ball",
-            quantity=Decimal("1"), unit_price=Decimal("100"),
-            line_total=Decimal("115.00"), vat_amount=Decimal("15.00"),
+            cash_sale=sale,
+            line_number=1,
+            stock_code="BALL1",
+            description="Ball",
+            quantity=Decimal("1"),
+            unit_price=Decimal("100"),
+            line_total=Decimal("115.00"),
+            vat_amount=Decimal("15.00"),
             line_profit=Decimal("50.00"),
         )
-        Tender.objects.create(cash_sale=sale, tender_type="CASH", amount=Decimal("120.00"))
+        Tender.objects.create(
+            cash_sale=sale, tender_type="CASH", amount=Decimal("120.00")
+        )
 
         inv = Invoice.objects.create(
-            invoice_number="47924", invoice_date=DAY, debtor=self.debtor,
-            subtotal=Decimal("200.00"), vat_amount=Decimal("30.00"),
-            total_amount=Decimal("230.00"), status="POSTED", is_posted=True,
+            invoice_number="47924",
+            invoice_date=DAY,
+            debtor=self.debtor,
+            subtotal=Decimal("200.00"),
+            vat_amount=Decimal("30.00"),
+            total_amount=Decimal("230.00"),
+            status="POSTED",
+            is_posted=True,
             created_by="john",
         )
         InvoiceLine.objects.create(
-            invoice=inv, line_number=1, stock_code="BALL1", description="Ball",
-            quantity=Decimal("2"), unit_price=Decimal("100"),
-            line_total=Decimal("200.00"), vat_amount=Decimal("30.00"),
+            invoice=inv,
+            line_number=1,
+            stock_code="BALL1",
+            description="Ball",
+            quantity=Decimal("2"),
+            unit_price=Decimal("100"),
+            line_total=Decimal("200.00"),
+            vat_amount=Decimal("30.00"),
             line_profit=Decimal("100.00"),
         )
 
         ReceiptOnAccount.objects.create(
-            receipt_number="31368", receipt_date=DAY, debtor_account="1332",
-            debtor_name="ACADEMIA PRIVAAT SKOOL", amount=Decimal("500.00"),
-            total_amount=Decimal("500.00"), tender_type="CHEQUE",
-            station_number=10, cashier=self.mary, is_posted=True,
+            receipt_number="31368",
+            receipt_date=DAY,
+            debtor_account="1332",
+            debtor_name="ACADEMIA PRIVAAT SKOOL",
+            amount=Decimal("500.00"),
+            total_amount=Decimal("500.00"),
+            tender_type="CHEQUE",
+            station_number=10,
+            cashier=self.mary,
+            is_posted=True,
         )
         Payout.objects.create(
-            payout_date=DAY, amount=Decimal("20.00"), payee="SPAR",
-            description="GROCERIES", station_number=10,
+            payout_date=DAY,
+            amount=Decimal("20.00"),
+            payee="SPAR",
+            description="GROCERIES",
+            station_number=10,
             cashier=self.mary,
         )
         CashBookTransaction.objects.create(
-            transaction_type="RECEIPT", transaction_number="CB1",
-            transaction_date=DAY, amount=Decimal("10.00"), description="x",
+            transaction_type="RECEIPT",
+            transaction_number="CB1",
+            transaction_date=DAY,
+            amount=Decimal("10.00"),
+            description="x",
             audit_type=2,
         )
 
@@ -138,7 +176,9 @@ class DayEndReportTests(TestCase):
         self.assertEqual(first[0].index("Page :"), 138)
         self.assertEqual(first[3][:22], "Type & No. Time Numbr ")
         self.assertEqual(first[0].index("TREVOR SMITH BENONI"), 73)
-        self.assertTrue(first[-2].startswith("  Registered User : TREVOR SMITH BENONI "))
+        self.assertTrue(
+            first[-2].startswith("  Registered User : TREVOR SMITH BENONI ")
+        )
         self.assertTrue(
             first[-1].startswith(
                 "  Software by     : INDEPENDENT SYSTEMS                    "
@@ -152,7 +192,9 @@ class DayEndReportTests(TestCase):
         self.assertIn("CS  48832", pages[1])
         # invoice line: number right-aligned in 7, debtor no. in 5, name in 25
         self.assertIn("IN  47924 ", pages[0])
-        self.assertRegex(pages[0], r"IN  47924 \d\d:\d\d  1332 ACADEMIA PRIVAAT SKOOL   ")
+        self.assertRegex(
+            pages[0], r"IN  47924 \d\d:\d\d  1332 ACADEMIA PRIVAAT SKOOL   "
+        )
         # last user's page carries the grand totals instead of a footer
         self.assertIn(" **** G R A N D    T O T A L S ****", pages[1])
         self.assertNotIn("Registered User", pages[1])

@@ -11,6 +11,7 @@ from rest_framework.exceptions import ValidationError
 from rest_framework.permissions import SAFE_METHODS, IsAuthenticated
 from rest_framework.response import Response
 
+from . import rfc_services
 from .models import (
     RFC,
     Creditor,
@@ -34,7 +35,6 @@ from .models import (
     SupplierLedgerEntry,
     SupplierPaymentOrder,
 )
-from . import rfc_services
 from .permissions import (
     CanModifyCreditor,
     CanPostCreditorInvoice,
@@ -1050,11 +1050,11 @@ class RFCViewSet(ModuleFunctionPermissionMixin, ShopFilterMixin, viewsets.ModelV
         stock_code = request.query_params.get("stock_code")
         creditor_id = request.query_params.get("creditor")
         if not stock_code and not creditor_id:
-            return Response(
-                {"detail": "Pass stock_code or creditor."}, status=400
-            )
+            return Response({"detail": "Pass stock_code or creditor."}, status=400)
         return Response(
-            rfc_services.rfc_status_report(stock_code=stock_code, creditor_id=creditor_id)
+            rfc_services.rfc_status_report(
+                stock_code=stock_code, creditor_id=creditor_id
+            )
         )
 
     @action(detail=False, methods=["get"], url_path="value_report")

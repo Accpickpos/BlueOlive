@@ -431,7 +431,7 @@ export default function JobCardDetailPage() {
                       <TableCell className="text-right">R{parseFloat(jobCard.subtotal || 0).toFixed(2)}</TableCell>
                     </TableRow>
                     <TableRow className="bg-gray-50 font-bold">
-                      <TableCell colSpan={5} className="text-right">VAT (14%):</TableCell>
+                      <TableCell colSpan={5} className="text-right">VAT:</TableCell>
                       <TableCell className="text-right">R{parseFloat(jobCard.vat_amount || 0).toFixed(2)}</TableCell>
                     </TableRow>
                     <TableRow className="bg-gray-50 font-bold text-lg">

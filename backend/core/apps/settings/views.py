@@ -804,6 +804,11 @@ class SystemConfigurationViewSet(
                     {"error": "Invalid date format. Use YYYY-MM-DD"},
                     status=status.HTTP_400_BAD_REQUEST,
                 )
+            if process_date > timezone.localdate():
+                return Response(
+                    {"error": "Day-end cannot be run for a future date"},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
 
         if run_async:
             from core.tasks import run_day_end_task

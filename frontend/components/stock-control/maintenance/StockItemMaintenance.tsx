@@ -63,7 +63,6 @@ export default function StockItemMaintenance({ onBack }: StockItemMaintenancePro
   const [departments, setDepartments] = useState<Department[]>([]);
   const [loadingDeps, setLoadingDeps] = useState(true);
   const [depsError, setDepsError] = useState<string>('');
-  const [vatRate, setVatRate] = useState<number>(15);
   const [page, setPage] = useState(1);
   const [total, setTotal] = useState(0);
   const [pageSize] = useState(20);
@@ -91,6 +90,10 @@ export default function StockItemMaintenance({ onBack }: StockItemMaintenancePro
     default_selling_quantity: 1,
     is_active: true
   });
+
+  // VAT rate of the item's tax code (a TaxCode row id here), straight from
+  // Admin > Settings > Tax Codes; 0 until a code is chosen.
+  const vatRate = Number(taxCodes.find((tax) => tax.id === Number(formData.tax_code))?.rate ?? 0);
 
   // Load dependencies on mount, but only after auth is confirmed
   useEffect(() => {
@@ -383,16 +386,6 @@ export default function StockItemMaintenance({ onBack }: StockItemMaintenancePro
                 onChange={(e) => {
                   const selectedTaxId = e.target.value ? Number(e.target.value) : '';
                   setFormData({ ...formData, tax_code: selectedTaxId });
-                  
-                  // Find the selected tax code and use its rate
-                  const selectedTax = taxCodes.find(tax => tax.id === selectedTaxId);
-                  if (selectedTax && selectedTax.rate !== undefined) {
-                    setVatRate(Number(selectedTax.rate));
-                    console.log(`Tax code selected: ${selectedTax.code}, VAT Rate: ${selectedTax.rate}%`);
-                  } else {
-                    console.warn(`No rate found for tax code: ${selectedTaxId}`);
-                    setVatRate(15); // Fallback to 15%
-                  }
                 }}
                 className="w-full px-3 py-2 border border-gray-300 rounded-lg"
                 required

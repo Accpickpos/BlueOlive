@@ -4,6 +4,8 @@ Signal handlers for automatic tenant database and shop schema setup.
 """
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from django.db import transaction
 from django.db.models.signals import post_save, pre_delete
@@ -12,6 +14,24 @@ from tenancy.models import Shop, Tenant
 from tenancy.shop_manager import delete_shop_schema
 
 logger = logging.getLogger(__name__)
+
+_setup_inline = ContextVar("tenancy_setup_inline", default=False)
+
+
+@contextmanager
+def setup_inline():
+    """
+    Don't queue the background setup tasks for tenants/shops created inside
+    this block: the caller sets them up itself, in-process. Without this, a
+    command that provisions synchronously races the Celery task doing the
+    same CREATE DATABASE / migrations (and, with the in-memory dev broker,
+    the task never runs, so setup_status stays 'pending').
+    """
+    token = _setup_inline.set(True)
+    try:
+        yield
+    finally:
+        _setup_inline.reset(token)
 
 
 @receiver(post_save, sender=Tenant)
@@ -24,7 +44,7 @@ def setup_tenant_database(sender, instance, created, **kwargs):
     Callers should poll Tenant.setup_status ('pending' -> 'db_ready'/'ready'/
     'failed') before relying on the tenant's database.
     """
-    if not created:
+    if not created or _setup_inline.get():
         return
 
     tenant = instance
@@ -44,7 +64,7 @@ def setup_shop_schema(sender, instance, created, **kwargs):
     Callers should poll Shop.setup_status ('pending' -> 'ready'/'failed') via
     the check_setup_status endpoint before relying on the shop's schema.
     """
-    if not created:
+    if not created or _setup_inline.get():
         return
 
     shop = instance

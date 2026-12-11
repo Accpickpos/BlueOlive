@@ -14,7 +14,7 @@ from decimal import Decimal
 
 from apps.debtors.models import Debtor
 from apps.debtors.services import DebtorService
-from apps.settings.models import SalesDepartment
+from apps.settings.models import SalesDepartment, TaxCode
 from apps.stock_control.models import StockItem
 from django.core.exceptions import ValidationError
 from django.test import TestCase
@@ -29,6 +29,7 @@ class CashSalePriceFacilityTests(TestCase):
     """CashSale.apply_subtotal_discount / apply_set_price parity with Invoice."""
 
     def setUp(self):
+        TaxCode.objects.create(code=1, description="Standard", rate=Decimal("15.00"))
         self.department = SalesDepartment.objects.create(number=2, name="Parity Dept")
         self.stock_item = StockItem.objects.create(
             stock_code="PAR001",
@@ -75,6 +76,7 @@ class CashSaleToInvoiceConversionTests(TestCase):
     """CashSaleService.convert_cash_sale_to_invoice."""
 
     def setUp(self):
+        TaxCode.objects.create(code=1, description="Standard", rate=Decimal("15.00"))
         self.department = SalesDepartment.objects.create(number=3, name="Conv Dept")
         self.stock_item = StockItem.objects.create(
             stock_code="CONV001",
@@ -88,8 +90,8 @@ class CashSaleToInvoiceConversionTests(TestCase):
             sale_date=date.today(),
             customer_name="Walk-in",
             subtotal=Decimal("200.00"),
-            vat_amount=Decimal("28.00"),
-            total_amount=Decimal("228.00"),
+            vat_amount=Decimal("30.00"),
+            total_amount=Decimal("230.00"),
         )
         CashSaleLine.objects.create(
             cash_sale=self.cash_sale,
@@ -98,8 +100,8 @@ class CashSaleToInvoiceConversionTests(TestCase):
             description="Convertible Item",
             quantity=Decimal("2.00"),
             unit_price=Decimal("100.00"),
-            line_total=Decimal("228.00"),
-            vat_amount=Decimal("28.00"),
+            line_total=Decimal("230.00"),
+            vat_amount=Decimal("30.00"),
         )
 
     def test_convert_creates_invoice_and_cancels_cash_sale(self):
@@ -108,16 +110,37 @@ class CashSaleToInvoiceConversionTests(TestCase):
         )
 
         self.assertEqual(invoice.debtor_id, self.debtor.pk)
-        self.assertEqual(invoice.total_amount, Decimal("228.00"))
+        self.assertEqual(invoice.total_amount, Decimal("230.00"))
         self.assertEqual(invoice.lines.count(), 1)
 
         line = invoice.lines.get(line_number=1)
-        # CashSaleLine.line_total (228.00) is VAT-inclusive; InvoiceLine
+        # CashSaleLine.line_total (230.00) is VAT-inclusive; InvoiceLine
         # stores the exclusive amount.
         self.assertEqual(line.line_total, Decimal("200.00"))
 
         self.cash_sale.refresh_from_db()
         self.assertTrue(self.cash_sale.is_cancelled)
+
+    def test_invoice_line_keeps_the_admin_rate_it_was_created_with(self):
+        invoice = CashSaleService.convert_cash_sale_to_invoice(
+            self.cash_sale, self.debtor
+        )
+        line = invoice.lines.get(line_number=1)
+        self.assertEqual(line.vat_rate, Decimal("15.00"))
+
+        # A later admin rate change doesn't re-price an existing invoice...
+        TaxCode.objects.filter(code=1).update(rate=Decimal("16.00"))
+        line.save()
+        line.refresh_from_db()
+        self.assertEqual(line.vat_rate, Decimal("15.00"))
+
+        # ...but moving the line to another code picks up that code's rate.
+        TaxCode.objects.create(code=2, description="Zero rated", rate=Decimal("0.00"))
+        line.tax_code = 2
+        line.save()
+        line.refresh_from_db()
+        self.assertEqual(line.vat_rate, Decimal("0.00"))
+        self.assertEqual(line.vat_amount, Decimal("0.00"))
 
     def test_convert_requires_debtor(self):
         with self.assertRaises(ValueError):

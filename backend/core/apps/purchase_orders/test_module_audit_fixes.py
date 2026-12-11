@@ -24,7 +24,7 @@ from datetime import date, timedelta
 from decimal import Decimal
 
 from apps.creditors.models import Creditor
-from apps.settings.models import ExpenseCategory, SalesDepartment
+from apps.settings.models import ExpenseCategory, SalesDepartment, TaxCode
 from apps.stock_control.models import StockItem
 from django.test import TestCase
 from django.utils import timezone
@@ -46,6 +46,7 @@ def _make_supplier(**overrides):
 
 class PurchaseOrdersAuditFixesTestBase(TestCase):
     def setUp(self):
+        TaxCode.objects.create(code=1, description="Standard", rate=Decimal("15.00"))
         self.department = SalesDepartment.objects.create(number=1, name="Groceries")
         self.stock_item = StockItem.objects.create(
             stock_code="TEST001",
@@ -185,3 +186,41 @@ class ResyncStockOnOrderTests(PurchaseOrdersAuditFixesTestBase):
 
         self.assertEqual(result["items_updated"], 0)
         self.assertEqual(result["changes"], [])
+
+
+class AdminTaxCodeVatTests(PurchaseOrdersAuditFixesTestBase):
+    """PO line and receipt VAT come from Settings > Tax Codes, not a fixed rate."""
+
+    def test_line_vat_uses_admin_rate(self):
+        _order, line = self._make_order(quantity=Decimal("10"))
+        # 10 x 100.00 at code 1 (15%)
+        self.assertEqual(line.total_exclusive, Decimal("1000.00"))
+        self.assertEqual(line.total_vat, Decimal("150.00"))
+        self.assertEqual(line.outstanding_vat, Decimal("150.00"))
+
+        TaxCode.objects.filter(code=1).update(rate=Decimal("16.00"))
+        line.calculate_totals()
+        self.assertEqual(line.total_vat, Decimal("160.00"))
+
+    def test_zero_rated_admin_code_charges_no_vat(self):
+        TaxCode.objects.create(code=2, description="Zero rated", rate=Decimal("0.00"))
+        _order, line = self._make_order()
+        line.tax_code = 2
+        line.calculate_totals()
+        self.assertEqual(line.total_vat, Decimal("0"))
+
+    def test_receipt_line_vat_uses_admin_rate(self):
+        from .models import PurchaseOrderReceiptLine
+
+        order, line = self._make_order()
+        receipt = PurchaseOrderReceipt.objects.create(
+            purchase_order=order, receipt_date=date.today(), invoice_number="INV-2"
+        )
+        receipt_line = PurchaseOrderReceiptLine(
+            receipt=receipt,
+            purchase_order_line=line,
+            quantity_received=Decimal("2"),
+            actual_unit_cost=Decimal("100.00"),
+        )
+        receipt_line.calculate_totals()
+        self.assertEqual(receipt_line.line_vat, Decimal("30.00"))

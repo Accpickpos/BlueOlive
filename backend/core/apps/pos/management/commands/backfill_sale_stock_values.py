@@ -24,13 +24,12 @@ empty / zero fields are filled, so re-running is safe.
 
 from collections import defaultdict
 
-from django.core.management.base import BaseCommand
-from django.db import transaction
-from django.utils import timezone
-
 from apps.pos.models import CashReturn, CashSale, CreditNote
 from apps.pos.services import sale_stock_fields
 from apps.stock_control.models import StockTransaction
+from django.core.management.base import BaseCommand
+from django.db import transaction
+from django.utils import timezone
 from tenancy.models import Shop
 from tenancy.tenant_context import set_current_shop, set_current_tenant
 from tenancy.utils import register_tenant_connection

@@ -7,15 +7,31 @@ import { getApiErrorMessage } from '@/lib/api';
 import { IncomeCategory, OtherIncomeEntry } from '@/lib/types/cashBook';
 import { BalanceCard } from '@/components/cash-book';
 import { toLocalISODate } from '@/lib/localDate';
+import { useTaxCodes, taxCodeLabel, type PosTaxCode } from '@/lib/taxCodes';
 
-// Backend only supports these discrete tax codes — there is no free-form
-// VAT-rate input (see CashBookVATService.TAX_CODE_MAP).
-const TAX_CODES = [
-  { value: 1, label: 'Standard Rated (14%)', rate: 0.14 },
-  { value: 2, label: 'Zero-rated (0%)', rate: 0 },
-  { value: 3, label: 'Exempt (0%)', rate: 0 },
-  { value: 4, label: 'Foreign Transaction (0%)', rate: 0 },
+// The cash book spec has four tax codes (validate_tax_code). Rates come from
+// Admin > Settings > Tax Codes; codes 2-4 are zero-rated / exempt / foreign by
+// definition, so they show as 0% until the admin sets them up (the backend's
+// CashBookVATService does the same).
+const CASH_BOOK_TAX_CODES = [
+  { value: 1, name: 'Standard rated', noVatByDefault: false },
+  { value: 2, name: 'Zero-rated', noVatByDefault: true },
+  { value: 3, name: 'Exempt', noVatByDefault: true },
+  { value: 4, name: 'Foreign transaction', noVatByDefault: true },
 ];
+
+function cashBookTaxOptions(adminCodes: PosTaxCode[]) {
+  return CASH_BOOK_TAX_CODES.map((t) => {
+    const admin = adminCodes.find((c) => c.code === t.value);
+    if (admin) return { value: t.value, label: taxCodeLabel(admin), rate: Number(admin.rate) / 100, available: true };
+    return {
+      value: t.value,
+      label: t.noVatByDefault ? `${t.value} - ${t.name} (0%)` : `${t.value} - ${t.name} (not set up in Settings > Tax Codes)`,
+      rate: 0,
+      available: t.noVatByDefault,
+    };
+  });
+}
 
 const num = (v: string | number | undefined) => (typeof v === 'string' ? parseFloat(v) || 0 : v || 0);
 
@@ -80,8 +96,11 @@ export default function OtherIncomeEntryPage() {
     setTotals(totals);
   };
 
+  const { codes: adminTaxCodes } = useTaxCodes();
+  const taxOptions = cashBookTaxOptions(adminTaxCodes);
+
   const vatPreview = (() => {
-    const rate = TAX_CODES.find((t) => t.value === formData.tax_code)?.rate || 0;
+    const rate = taxOptions.find((t) => t.value === Number(formData.tax_code))?.rate || 0;
     const vat = formData.value_excl_vat * rate;
     return { vat, total: formData.value_excl_vat + vat };
   })();
@@ -90,7 +109,8 @@ export default function OtherIncomeEntryPage() {
     const { name, value, type } = e.target;
     setFormData((prev) => ({
       ...prev,
-      [name]: type === 'number' ? parseFloat(value) || 0 : value,
+      // tax_code is numeric too, though it comes from a <select>.
+      [name]: type === 'number' ? parseFloat(value) || 0 : name === 'tax_code' ? Number(value) : value,
     }));
   };
 
@@ -252,8 +272,8 @@ export default function OtherIncomeEntryPage() {
                     onChange={handleInputChange}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-green-500"
                   >
-                    {TAX_CODES.map((t) => (
-                      <option key={t.value} value={t.value}>{t.label}</option>
+                    {taxOptions.map((t) => (
+                      <option key={t.value} value={t.value} disabled={!t.available}>{t.label}</option>
                     ))}
                   </select>
                 </div>

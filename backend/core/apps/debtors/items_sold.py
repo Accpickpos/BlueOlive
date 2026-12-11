@@ -24,7 +24,11 @@ SORTS = ("supplier", "department", "qty", "value", "profit")
 
 
 def _account_lines(start, end, debtor_id=None):
-    return [ln for ln in sales_lines(start, end, debtor_id=debtor_id) if ln["kind"] == "account"]
+    return [
+        ln
+        for ln in sales_lines(start, end, debtor_id=debtor_id)
+        if ln["kind"] == "account"
+    ]
 
 
 def _suppliers(ids):
@@ -70,7 +74,9 @@ def mtd_report(
         if sup is None:  # no supplier only shows on an unbounded report
             return False
         no = sup.supplier_number or ""
-        return (not start_supplier or no >= start_supplier) and (not end_supplier or no <= end_supplier)
+        return (not start_supplier or no >= start_supplier) and (
+            not end_supplier or no <= end_supplier
+        )
 
     items = {}
     for ln in lines:
@@ -104,9 +110,18 @@ def mtd_report(
 
     by_code = lambda r: r["stock_code"]  # noqa: E731
     if sort == "supplier":
-        rows.sort(key=lambda r: (r["supplier"] == "", r["supplier"].lower(), r["supplier_number"], by_code(r)))
+        rows.sort(
+            key=lambda r: (
+                r["supplier"] == "",
+                r["supplier"].lower(),
+                r["supplier_number"],
+                by_code(r),
+            )
+        )
     elif sort == "department":
-        rows.sort(key=lambda r: (r["dept_number"] is None, r["dept_number"] or 0, by_code(r)))
+        rows.sort(
+            key=lambda r: (r["dept_number"] is None, r["dept_number"] or 0, by_code(r))
+        )
     else:
         field = {"qty": "qty", "value": "value", "profit": "gp"}[sort]
         rows.sort(key=lambda r: (-r[field], by_code(r)))
@@ -120,7 +135,13 @@ def mtd_report(
         "sort": sort,
         "rows": rows,
         "count": len(rows),
-        "totals": {"qty": sum((r["qty"] for r in rows), ZERO), "value": value, "cost": cost, "gp": gp, "gp_pct": gp_pct},
+        "totals": {
+            "qty": sum((r["qty"] for r in rows), ZERO),
+            "value": value,
+            "cost": cost,
+            "gp": gp,
+            "gp_pct": gp_pct,
+        },
     }
 
 
@@ -140,7 +161,10 @@ def history_report(report_date, months=3, debtor_id=None):
     if months not in (3, 12):
         raise ValueError("months must be 3 or 12")
     this_month = report_date.replace(day=1)
-    periods = [_month_start(report_date.year, report_date.month - n) for n in range(months, 0, -1)]
+    periods = [
+        _month_start(report_date.year, report_date.month - n)
+        for n in range(months, 0, -1)
+    ]
     index = {(p.year, p.month): i for i, p in enumerate(periods)}
 
     items = {}
@@ -169,7 +193,10 @@ def history_report(report_date, months=3, debtor_id=None):
     total = sum(month_totals, ZERO)
     return {
         "report_date": report_date,
-        "months": [{"year": p.year, "month": p.month, "label": p.strftime("%b %Y")} for p in periods],
+        "months": [
+            {"year": p.year, "month": p.month, "label": p.strftime("%b %Y")}
+            for p in periods
+        ],
         "rows": rows,
         "count": len(rows),
         "totals": {

@@ -11,7 +11,7 @@ from decimal import Decimal
 
 from apps.debtors.models import Debtor
 from apps.general_ledger.models import GLMast, GLParam, GLTran
-from apps.settings.models import SalesDepartment
+from apps.settings.models import SalesDepartment, TaxCode
 from apps.stock_control.models import StockItem
 from django.contrib.auth.models import Group
 from django.test import TransactionTestCase
@@ -34,6 +34,7 @@ class RentalServiceTestCase(TransactionTestCase):
     """
 
     def setUp(self):
+        TaxCode.objects.create(code=1, description="Standard", rate=Decimal("15.00"))
         self.user = ShopUser.objects.create_user(
             username="cashier1",
             email="cashier1@test.local",
@@ -267,7 +268,7 @@ class RentalServiceTestCase(TransactionTestCase):
             rental_id=rental.pk,
             reconciliation_state=RentalTransaction.RECON_BILLED_FOR_REPLACEMENT,
             user=self.user,
-            replacement_unit_price=Decimal("200.00"),  # -> 228.00 incl. 14% VAT
+            replacement_unit_price=Decimal("200.00"),  # -> 230.00 at the admin 15% rate
         )
 
         self.assertTrue(returned.is_reconciled)
@@ -282,7 +283,7 @@ class RentalServiceTestCase(TransactionTestCase):
         self.sales_revenue.refresh_from_db()
         self.vat_output.refresh_from_db()
         self.assertEqual(self.sales_revenue.period1, Decimal("200.00"))
-        self.assertEqual(self.vat_output.period1, Decimal("28.00"))
+        self.assertEqual(self.vat_output.period1, Decimal("30.00"))
 
     def test_return_requires_replacement_price_for_billed_for_replacement(self):
         rental = self._checkout()

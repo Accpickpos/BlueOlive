@@ -79,9 +79,15 @@ def parse_options(data):
         output=data.get("output_format") or "bbf",
         accounts=data.get("accounts") or "all",
         sort=data.get("sort") or "alpha",
-        salesman=(str(data.get("salesman")) if data.get("salesman") not in (None, "") else None),
+        salesman=(
+            str(data.get("salesman"))
+            if data.get("salesman") not in (None, "")
+            else None
+        ),
         salesman_user=(
-            str(data.get("salesman_user")) if data.get("salesman_user") not in (None, "") else None
+            str(data.get("salesman_user"))
+            if data.get("salesman_user") not in (None, "")
+            else None
         ),
         dno_from=_int_or_none(data.get("dno_from"), "dno_from"),
         dno_to=_int_or_none(data.get("dno_to"), "dno_to"),
@@ -140,11 +146,20 @@ def period_bounds(period):
 def open_items_for(debtor):
     """Outstanding open items, credits negative, oldest first."""
     items = []
-    for item in Debtopen.objects.filter(dno=debtor, balancedue__gt=0).order_by("date", "dtrano"):
+    for item in Debtopen.objects.filter(dno=debtor, balancedue__gt=0).order_by(
+        "date", "dtrano"
+    ):
         amount = Decimal(item.balancedue)
         if item.type in OPEN_ITEM_CREDIT_TYPES:
             amount = -amount
-        items.append({"date": item.date, "type": item.type, "number": item.dtrano, "amount": amount})
+        items.append(
+            {
+                "date": item.date,
+                "type": item.type,
+                "number": item.dtrano,
+                "amount": amount,
+            }
+        )
     return items
 
 
@@ -155,7 +170,9 @@ def _amounts_due(debtors, end, output):
     """
     closing = {
         row["debtor_id"]: row["total"] or ZERO
-        for row in DebtorTransaction.objects.filter(debtor__in=debtors, transaction_date__lte=end)
+        for row in DebtorTransaction.objects.filter(
+            debtor__in=debtors, transaction_date__lte=end
+        )
         .exclude(status__in=EXCLUDED_STATUSES)
         .values("debtor_id")
         .annotate(total=Sum(statement_amount_expression()))
@@ -185,7 +202,9 @@ def select_accounts(debtors, opts):
     _, end = period_bounds(opts.period)
     debtors = debtors.filter(is_active=True)
     if opts.salesman:
-        debtors = debtors.filter(darea=int(opts.salesman), salesman_user_id__isnull=True)
+        debtors = debtors.filter(
+            darea=int(opts.salesman), salesman_user_id__isnull=True
+        )
     if opts.salesman_user:
         debtors = debtors.filter(salesman_user_id=int(opts.salesman_user))
     if opts.dno_from is not None:
@@ -199,20 +218,28 @@ def select_accounts(debtors, opts):
     if opts.dnos:
         debtors = debtors.filter(dno__in=opts.dnos)
 
-    ordered = list(debtors.order_by("dno") if opts.sort == "numeric" else debtors.order_by("dname", "dno"))
+    ordered = list(
+        debtors.order_by("dno")
+        if opts.sort == "numeric"
+        else debtors.order_by("dname", "dno")
+    )
 
     if opts.start_at is not None:
         start = next((d for d in ordered if d.dno == opts.start_at), None)
         if start is None:
-            raise ValueError(f"Start account {opts.start_at} is not among the selected accounts")
-        ordered = ordered[ordered.index(start):]
+            raise ValueError(
+                f"Start account {opts.start_at} is not among the selected accounts"
+            )
+        ordered = ordered[ordered.index(start) :]
 
     due = _amounts_due([d.id for d in ordered], end, opts.output)
     selected = []
     for d in ordered:
         amount = due.get(d.id, ZERO)
         if opts.accounts != "all":
-            cod_zero = opts.include_cod_zero and d.acctype == COD_ACCTYPE and amount == 0
+            cod_zero = (
+                opts.include_cod_zero and d.acctype == COD_ACCTYPE and amount == 0
+            )
             if amount == 0 and not cod_zero:
                 continue
             if opts.accounts == "exclude_zero_negative" and amount < 0:
@@ -248,8 +275,12 @@ def print_statements(debtors, opts, tenant=None):
         for d, _ in accounts
     ]
     if not pages:
-        pages = ['<p style="text-align:center;color:#6b7280">No accounts match these options.</p>']
-    return DebtorService.wrap_statement_html("".join(pages), title="Statements", layout=opts.layout), len(accounts)
+        pages = [
+            '<p style="text-align:center;color:#6b7280">No accounts match these options.</p>'
+        ]
+    return DebtorService.wrap_statement_html(
+        "".join(pages), title="Statements", layout=opts.layout
+    ), len(accounts)
 
 
 def send_statement_email(debtor, recipient, html, statement_data, tenant=None):
@@ -295,13 +326,24 @@ def email_statements(debtors, opts, tenant=None):
         try:
             validate_email(recipient)
         except ValidationError:
-            skipped.append({"dno": debtor.dno, "name": debtor.dname, "reason": "No valid email address"})
+            skipped.append(
+                {
+                    "dno": debtor.dno,
+                    "name": debtor.dname,
+                    "reason": "No valid email address",
+                }
+            )
             continue
         try:
-            html, data = render_statement(debtor, opts, tenant, message=default_email_message(debtor, tenant))
+            html, data = render_statement(
+                debtor, opts, tenant, message=default_email_message(debtor, tenant)
+            )
             send_statement_email(debtor, recipient, html, data, tenant)
             sent.append({"dno": debtor.dno, "name": debtor.dname, "email": recipient})
         except Exception as e:  # one failure must not stop the run
-            logger.error(f"[DebtorStatement] Failed to email statement for {debtor.dno}: {e}", exc_info=True)
+            logger.error(
+                f"[DebtorStatement] Failed to email statement for {debtor.dno}: {e}",
+                exc_info=True,
+            )
             failed.append({"dno": debtor.dno, "name": debtor.dname, "reason": str(e)})
     return {"sent": sent, "skipped": skipped, "failed": failed}

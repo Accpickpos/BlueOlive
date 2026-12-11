@@ -8,6 +8,7 @@ class TenancyConfig(AppConfig):
     verbose_name = "Multi-Tenancy"
 
     def ready(self):
+        import tenancy.checks  # noqa: F401  registers system checks
         import tenancy.signals
 
         # Register database connections after migrations complete
@@ -19,6 +20,15 @@ class TenancyConfig(AppConfig):
     @staticmethod
     def _register_tenant_connections_after_migrate(sender, **kwargs):
         """Register database connections after migrations are complete."""
+        import os
+
+        # Inside migrate_tenant_database / shop schema migrations, re-registering
+        # would repoint the tenant alias at its first shop's schema between two
+        # migrate phases, so the next phase reads that schema's django_migrations,
+        # thinks shop_users etc. were never applied, and re-runs them
+        # ("column ... already exists").
+        if os.environ.get("TENANT_DB_ALIAS") or os.environ.get("SHOP_SCHEMA"):
+            return
         TenancyConfig._register_tenant_connections()
 
     @staticmethod

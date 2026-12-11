@@ -123,7 +123,6 @@ export default function CreateCashReturnPage() {
             description: item.description,
             quantity: item.qty,
             unit_price: item.price,
-            tax_code: 1,
           })),
       });
 

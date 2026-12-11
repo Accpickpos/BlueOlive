@@ -67,7 +67,11 @@ def transactions_report(debtors, start, end, kinds=None, mode="detailed"):
 
     laybye_invoices = set()
     if "invoices" in kinds or "laybye_sales" in kinds:
-        refs = {t.source_reference for t in txns if t.transaction_type == "IN" and t.source_reference}
+        refs = {
+            t.source_reference
+            for t in txns
+            if t.transaction_type == "IN" and t.source_reference
+        }
         laybye_invoices = set(
             Invoice.objects.filter(invoice_number__in=refs)
             .exclude(laybye_number="")
@@ -82,11 +86,16 @@ def transactions_report(debtors, start, end, kinds=None, mode="detailed"):
         grouped[kind].append(
             {
                 "date": t.transaction_date,
-                "time": t.transaction_time.strftime("%H:%M") if t.transaction_time else "",
+                "time": (
+                    t.transaction_time.strftime("%H:%M") if t.transaction_time else ""
+                ),
                 "number": t.transaction_number,
                 "dno": t.debtor.dno,
                 "name": t.debtor.dname,
-                "reference": t.source_reference or t.customer_reference or t.order_number or "",
+                "reference": t.source_reference
+                or t.customer_reference
+                or t.order_number
+                or "",
                 "excl": excl,
                 "vat": vat,
                 "total": total,
@@ -97,7 +106,13 @@ def transactions_report(debtors, start, end, kinds=None, mode="detailed"):
         excl, vat, total = _abs(t.subtotal), _abs(t.vat_amount), _abs(t.total_amount)
         tt = t.transaction_type
         if tt == "IN":
-            add("laybye_sales" if t.source_reference in laybye_invoices else "invoices", t, excl, vat, total)
+            add(
+                "laybye_sales" if t.source_reference in laybye_invoices else "invoices",
+                t,
+                excl,
+                vat,
+                total,
+            )
         elif tt in ("RCP", "PM"):
             add("receipts", t, excl, vat, total)
             discount = _abs(t.settlement_discount)

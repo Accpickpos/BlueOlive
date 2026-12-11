@@ -119,14 +119,14 @@ def validate_tax_code(value):
     """
     Validate tax code per spec TAX (1-4)
 
-    1: 14% VAT Applicable
-    2: 0% VAT (Zero-rated)
+    1: VAT applicable (rate from Admin > Settings > Tax Codes)
+    2: Zero-rated
     3: Exempt supplies
     4: Foreign transactions
     """
     if value not in [1, 2, 3, 4]:
         raise ValidationError(
-            "Tax code must be 1-4 (1=14% VAT, 2=Zero%, 3=Exempt, 4=Foreign)"
+            "Tax code must be 1-4 (1=VAT, 2=Zero-rated, 3=Exempt, 4=Foreign)"
         )
 
 
