@@ -371,3 +371,80 @@ def sweep_stuck_tenant_provisioning(stuck_after_minutes=10):
         setup_shop_schema_async.delay(shop.pk)
 
     return {"tenants_requeued": len(stuck_tenants), "shops_requeued": len(stuck_shops)}
+
+
+# ---------------------------------------------------------------------------
+# Backups (see tenancy/backups.py and backend/core/docs/BACKUPS.md)
+# ---------------------------------------------------------------------------
+
+_BACKUP_LOCK_KEY = "tenancy:backup-running"
+
+
+# The global CELERY_TASK_SOFT_TIME_LIMIT (25 min) would kill a backup of many
+# tenants halfway; give the backup tasks their own limits.
+BACKUP_SOFT_TIME_LIMIT = 6 * 3600
+BACKUP_TIME_LIMIT = BACKUP_SOFT_TIME_LIMIT + 600
+
+
+@shared_task(
+    bind=True,
+    acks_late=False,
+    soft_time_limit=BACKUP_SOFT_TIME_LIMIT,
+    time_limit=BACKUP_TIME_LIMIT,
+)
+def backup_all_databases(self):
+    """Nightly backup of the platform DB, every tenant DB and media.
+
+    acks_late=False on purpose: a backup that dies halfway should simply be
+    retried by the next night's run, not redelivered mid-morning when shops
+    are trading. A cache lock stops two runs overlapping if beat ever fires
+    twice (e.g. two beat processes started by mistake).
+    """
+    from django.conf import settings
+    from django.core.cache import cache
+    from tenancy.backups import run_backup
+
+    if not getattr(settings, "BACKUP_ENABLED", True):
+        logger.info("Backups disabled (BACKUP_ENABLED=false); skipping")
+        return {"status": "disabled"}
+
+    if not cache.add(_BACKUP_LOCK_KEY, self.request.id or "1", timeout=6 * 3600):
+        logger.warning("A backup is already running; skipping this run")
+        return {"status": "skipped"}
+    try:
+        result = run_backup()
+    finally:
+        cache.delete(_BACKUP_LOCK_KEY)
+
+    if not result.ok:
+        failed = [e["label"] for e in result.entries if e["status"] != "ok"]
+        # Raise so the failure shows up in celery results / error monitoring.
+        raise RuntimeError(
+            f"Backup {result.name} status={result.status} failed={failed} "
+            f"upload={result.upload}"
+        )
+    logger.info("Backup %s ok (%d databases)", result.name, len(result.entries))
+    return {"status": result.status, "name": result.name}
+
+
+@shared_task(soft_time_limit=BACKUP_SOFT_TIME_LIMIT, time_limit=BACKUP_TIME_LIMIT)
+def verify_latest_backup():
+    """Weekly proof that the newest backup can actually be restored."""
+    from django.conf import settings
+    from tenancy.backups import resolve_backup, restore_test, verify_checksums
+
+    if not getattr(settings, "BACKUP_ENABLED", True):
+        return {"status": "disabled"}
+
+    run_dir = resolve_backup("latest")
+    problems = verify_checksums(run_dir)
+    if not problems:
+        problems = [
+            f"{r['label']}: {r['status']} {r.get('error', '')}"
+            for r in restore_test(run_dir)
+            if r["status"] != "ok"
+        ]
+    if problems:
+        raise RuntimeError(f"Backup {run_dir.name} failed verification: {problems}")
+    logger.info("Backup %s passed restore test", run_dir.name)
+    return {"status": "ok", "name": run_dir.name}

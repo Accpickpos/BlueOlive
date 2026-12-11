@@ -202,7 +202,9 @@ class ShopFilterMixin:
         model_cls = getattr(getattr(serializer, "Meta", None), "model", None)
         if model_cls is not None:
             field_names = {f.name for f in model_cls._meta.get_fields()}
-            model_lacks_shop = "shop" not in field_names and "shop_id" not in field_names
+            model_lacks_shop = (
+                "shop" not in field_names and "shop_id" not in field_names
+            )
 
         # Remove shop_id from validated_data for models that don't support it
         if model_lacks_shop or (model_name and model_name in non_shop_models):

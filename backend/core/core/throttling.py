@@ -20,5 +20,4 @@ class PublicReadThrottle(AnonRateThrottle):
     beyond normal DB read load, so they shouldn't share a quota with
     security-sensitive actions."""
 
-    scope = "public_read"
-    rate = "120/min"
+    scope = "public_read"  # rate from DEFAULT_THROTTLE_RATES (120/minute)

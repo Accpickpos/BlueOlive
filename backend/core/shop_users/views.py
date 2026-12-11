@@ -24,11 +24,31 @@ from tenancy.tenant_context import get_current_tenant, set_current_tenant
 logger = logging.getLogger(__name__)
 
 
+def _start_shop_session(request, user):
+    """
+    On login, put the user's own default shop in the session, replacing any
+    shop a previous user left in this browser's session. Non-admin users only
+    ever get one of their assigned shops; tenant admins start in head office.
+    """
+    session = getattr(request, "session", None)
+    if session is None:
+        return
+    session.pop("current_shop_id", None)
+    session.pop("current_shop_schema", None)
+    try:
+        shop = user.get_active_shops().order_by("-is_head_office", "id").first()
+    except Exception as e:
+        logger.warning(f"Could not resolve default shop for user {user.id}: {e}")
+        return
+    if shop is not None:
+        session["current_shop_id"] = shop.id
+        session["current_shop_schema"] = shop.schema_name
+
+
 class LoginThrottle(AnonRateThrottle):
     """Rate limit login attempts to 5 per minute per IP"""
 
-    scope = "login"
-    rate = "5/min"
+    scope = "login"  # rate from DEFAULT_THROTTLE_RATES["login"] (5/minute)
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -189,6 +209,8 @@ class TenantTokenView(APIView):
                 samesite=samesite,
                 path="/",
             )
+
+            _start_shop_session(request, user)
 
             # Log successful login
             LoginAuditLog.log_login(request, user)
@@ -1165,6 +1187,7 @@ class UnifiedLoginView(APIView):
                 path="/",
             )
 
+            _start_shop_session(request, user)
             LoginAuditLog.log_login(request, user)
 
             return response

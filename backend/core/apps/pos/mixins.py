@@ -14,9 +14,6 @@ class LineItemCalculationMixin:
     Assumes model has: quantity, unit_price, discount_percentage, tax_code, cost_price
     """
 
-    VAT_RATE = Decimal("0.14")  # 14% VAT
-    TAXABLE_CODES = [1]  # Tax codes that are taxable
-
     @classmethod
     def calculate_line_totals(
         cls,
@@ -33,7 +30,8 @@ class LineItemCalculationMixin:
             quantity: Decimal - Item quantity
             unit_price: Decimal - Unit price
             discount_percentage: Decimal - Discount percentage (default 0%)
-            tax_code: int - Tax code (1 for taxable, others for non-taxable)
+            tax_code: int - Admin tax code number; its rate comes from the
+                admin tax settings (0 = no VAT)
             cost_price: Decimal - Cost price of item
 
         Returns:
@@ -63,7 +61,9 @@ class LineItemCalculationMixin:
         line_total_before_vat = subtotal - discount_amount
 
         # Calculate VAT
-        vat_rate = cls.VAT_RATE if tax_code in cls.TAXABLE_CODES else Decimal("0.00")
+        from .tax import vat_fraction_for_code
+
+        vat_rate = vat_fraction_for_code(tax_code)
         vat_amount = line_total_before_vat * vat_rate
 
         # Total including VAT

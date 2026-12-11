@@ -2,6 +2,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal, InvalidOperation
 
+import django_filters
 from apps.common.mixins import LookupActionMixin, ModuleFunctionPermissionMixin
 from apps.settings.models import SalesDepartment
 from apps.shop_filter_mixin import ShopFilterMixin
@@ -26,7 +27,6 @@ from django.db.models.functions import (
     Greatest,
 )
 from django.utils import timezone
-import django_filters
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
@@ -112,10 +112,12 @@ class StockItemViewSet(
       GET  /stock-items/needs-reorder/         — alias for low-stock
       POST /stock-items/{pk}/adjust-stock/     — manual qty adjustment
       GET  /stock-items/lookup/?search=&limit= — thin typeahead for line-item pickers
+      GET  /stock-items/offline-catalog/       — every active item, compact, for POS offline mode
     """
 
     access_module = "stock_control"
     action_function_types = {
+        "offline_catalog": "ENQUIRY",
         "create": "MAINTENANCE",
         "update": "MAINTENANCE",
         "partial_update": "MAINTENANCE",
@@ -165,6 +167,36 @@ class StockItemViewSet(
         if code_to:
             qs = qs.filter(stock_code__lte=code_to)
         return qs
+
+    @action(detail=False, methods=["get"], url_path="offline-catalog")
+    def offline_catalog(self, request):
+        """
+        Every active stock item in one response, with only what the POS item
+        picker needs, so a till can keep selling during an outage. The
+        lookup action caps pages at 50 rows, which would take hundreds of
+        requests for a full catalogue. Field names match
+        StockItemListSerializer so the picker treats both the same.
+        """
+        rows = (
+            self.get_queryset()
+            .select_related(None)
+            .prefetch_related(None)
+            .filter(is_active=True)
+            .order_by("stock_code")
+            .values(
+                "stock_code",
+                "description",
+                "barcode",
+                "selling_price_1",
+                "cost_price",
+                "average_cost",
+                "quantity_on_hand",
+                "allow_negative_quantities",
+                "tax_code",
+                tax_code_number=F("tax_code__code"),
+            )
+        )
+        return Response({"results": list(rows), "generated_at": timezone.now()})
 
     def perform_create(self, serializer):
         serializer.save(created_by=self.request.user.username)
@@ -1429,9 +1461,7 @@ class StockTransactionViewSet(
             {"year": year, "department": department, "months": months, "ytd": ytd}
         )
 
-    @action(
-        detail=False, methods=["get"], url_path="sales-purchase-statistics"
-    )
+    @action(detail=False, methods=["get"], url_path="sales-purchase-statistics")
     def sales_purchase_statistics(self, request):
         """
         Manual §3.3 [337.htm] Sales Departments, Sales + Purchase statistics:
@@ -1702,7 +1732,9 @@ class StockTransactionViewSet(
             for u in get_user_model().objects.filter(username__in=usernames):
                 full = f"{u.first_name} {u.last_name}".strip()
                 names[u.username] = full or u.username
-        except Exception:  # noqa: BLE001 - names are cosmetic; fall back to usernames
+        except (
+            Exception
+        ):  # noqa: BLE001  # nosec B110 - names are cosmetic; fall back to usernames
             pass
         return names
 
@@ -1920,16 +1952,22 @@ class StockTransactionViewSet(
                 area_names[int(d.darea)] = d.dareaname
             except (TypeError, ValueError):
                 continue
-        user_names = self._salesman_names([r["created_by"] for r in rows if r["created_by"]])
+        user_names = self._salesman_names(
+            [r["created_by"] for r in rows if r["created_by"]]
+        )
 
         total_value = sum(r["total_value"] for r in rows)
         for r in rows:
             area = r.pop("debtor__darea")
             username = r.pop("created_by") or None
             r["area"] = area
-            r["area_name"] = area_names.get(area, f"Area {area}") if area is not None else "No area"
+            r["area_name"] = (
+                area_names.get(area, f"Area {area}") if area is not None else "No area"
+            )
             r["salesman"] = username
-            r["salesman_name"] = user_names.get(username, username) if username else "Unassigned"
+            r["salesman_name"] = (
+                user_names.get(username, username) if username else "Unassigned"
+            )
             r["pct_of_total_sales"] = self._pct(r["total_value"], total_value)
 
         return Response(
@@ -2331,7 +2369,9 @@ class StockTakeViewSet(
         ?include_zero=true also returns counted lines that matched exactly.
         """
         take = self.get_object()
-        items = take.items.select_related("stock_item").order_by("stock_item__stock_code")
+        items = take.items.select_related("stock_item").order_by(
+            "stock_item__stock_code"
+        )
         if request.query_params.get("include_zero") in ("1", "true"):
             items = items.filter(Q(is_counted=True) | ~Q(variance_quantity=0))
         else:
@@ -2599,7 +2639,9 @@ class StockMonthlyStatisticViewSet(
                 stock_item_id=r["stock_item_id"],
                 description=r["stock_item__description"],
             )
-            for r in qs.values("stock_item_id", "stock_item__description").annotate(**agg)
+            for r in qs.values("stock_item_id", "stock_item__description").annotate(
+                **agg
+            )
         ]
         by_item.sort(key=lambda r: r["total_sales"], reverse=True)
 

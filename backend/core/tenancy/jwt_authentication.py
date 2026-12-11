@@ -2,6 +2,7 @@
 import logging
 
 from django.conf import settings
+from django.db import connections
 from rest_framework.exceptions import PermissionDenied
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from rest_framework_simplejwt.exceptions import AuthenticationFailed, InvalidToken
@@ -261,12 +262,12 @@ class TenantJWTAuthentication(JWTAuthentication):
             # Validate tenant context
             self._validate_tenant_context(user, validated_token)
 
-            # Validate shop membership. TenantMiddleware resolves request.shop
-            # BEFORE authentication runs (including from the client-supplied
-            # X-Shop-ID header), with no way to check membership since the real
-            # user isn't known yet at that point. Now that we have the actual
-            # authenticated user, enforce that they can access the resolved shop.
-            self._validate_shop_access(request, user)
+            # Validate shop membership and pin this request's DB connection to
+            # that shop's schema. TenantMiddleware resolves request.shop BEFORE
+            # authentication runs (including from the client-supplied X-Shop-ID
+            # header), with no way to check membership since the real user
+            # isn't known yet at that point.
+            self._resolve_and_bind_shop(request, user)
 
             if settings.DEBUG:
                 logger.debug(f"JWT authentication successful for user: {user.username}")
@@ -316,33 +317,109 @@ class TenantJWTAuthentication(JWTAuthentication):
             )
             raise AuthenticationFailed("User does not belong to this tenant")
 
-    def _validate_shop_access(self, request, user):
+    def _resolve_and_bind_shop(self, request, user):
         """
-        Validate that the now-known authenticated user actually has access
-        to the shop TenantMiddleware resolved for this request.
+        Decide which shop this request runs against and point the tenant DB
+        connection at that shop's schema.
 
         TenantMiddleware._identify_shop() sets request.shop before this
-        authenticate() call runs, using (in priority order) the JWT's
-        current_shop_id claim, the session, or the client-supplied X-Shop-ID
-        header/query param - none of which are validated against shop
-        membership at that point because request.user is still
-        AnonymousUser (this app never calls django.contrib.auth.login()).
-        This is the first point in the request lifecycle where the real
-        user is available, so membership is enforced here using the same
-        ShopUser.can_access_shop() helper IsShopMember relies on.
-        """
-        shop = getattr(request, "shop", None)
-        if shop is None:
-            # No shop was resolved for this request - nothing to validate
-            # (e.g. onboarding, or endpoints that don't need a shop).
-            return
+        authenticate() call runs (session, JWT claim, or the client-supplied
+        X-Shop-ID header) without checking membership, because request.user
+        is still AnonymousUser at that point. This is the first point where
+        the real user is known, so membership is enforced here:
 
-        if not user.can_access_shop(shop.id):
+        - The shop must be one the user can access (ShopUser.can_access_shop:
+          tenant ADMIN/ACCOUNTANT -> any shop in their tenant, everyone else ->
+          only their assigned shop_ids).
+        - An explicit X-Shop-ID for a shop the user isn't assigned to is
+          rejected (403). A stale session/claim (e.g. left by a previous user
+          in the same browser, or access since revoked) is dropped and the
+          user is moved to their own shop instead.
+        - With no shop resolved, the user's own default shop is used - never
+          the tenant's first/main shop for a user who isn't assigned to it.
+
+        Then the connection is (re)bound to that shop. This MUST happen after
+        get_user(): every register_tenant_connection() call rewrites and evicts
+        the tenant-wide db_alias, and the router sends all shop-app queries
+        (sales, stock, creditors, ...) through that alias.
+        """
+        from tenancy.tenant_context import set_current_shop
+
+        shop = getattr(request, "shop", None)
+        source = getattr(request, "shop_source", None)
+        session = getattr(request, "session", None)
+
+        if shop is not None and not user.can_access_shop(shop.id):
             logger.warning(
                 f"User {user.id} (tenant={getattr(user, 'tenant_id', None)}) "
-                f"attempted to access shop {shop.id} without membership"
+                f"attempted to access shop {shop.id} without membership "
+                f"(source={source})"
             )
-            raise PermissionDenied("You do not have access to this shop")
+            if source == "header":
+                raise PermissionDenied("You do not have access to this shop")
+            if session is not None:
+                session.pop("current_shop_id", None)
+                session.pop("current_shop_schema", None)
+            shop = None
+
+        if shop is None:
+            shop = self._default_shop_for(user)
+            if shop is not None and session is not None:
+                session["current_shop_id"] = shop.id
+                session["current_shop_schema"] = shop.schema_name
+
+        user.current_shop_id = shop.id if shop is not None else None
+        request.shop = shop
+        django_request = getattr(request, "_request", None)
+        if django_request is not None:
+            django_request.shop = shop
+
+        tenant = get_current_tenant()
+        if tenant is None:
+            return
+
+        if shop is None:
+            # Authenticated but not assigned to any shop: expose no shop data.
+            register_tenant_connection(tenant, public_only=True)
+            set_current_shop(None)
+            return
+
+        set_current_shop(shop.schema_name)
+        register_tenant_connection(tenant, shop=shop)
+        self._apply_search_path(tenant.db_alias, shop.schema_name)
+
+    @staticmethod
+    def _default_shop_for(user):
+        """User's own default shop: head office first, then lowest id."""
+        try:
+            return user.get_active_shops().order_by("-is_head_office", "id").first()
+        except Exception as e:
+            logger.warning(f"Could not resolve default shop for user {user.id}: {e}")
+            return None
+
+    @staticmethod
+    def _apply_search_path(alias, schema_name):
+        """
+        Set search_path explicitly on this thread's connection.
+
+        register_tenant_connection() writes the shop's search_path into the
+        process-global connections.databases[alias] dict, which concurrent
+        requests for OTHER shops of the same tenant also overwrite. The
+        connection object this thread creates lazily could therefore be built
+        from another shop's config. Setting search_path on our own connection
+        makes the schema for this request independent of that race.
+        """
+        from psycopg2 import sql
+
+        try:
+            with connections[alias].cursor() as cursor:
+                cursor.execute(
+                    sql.SQL("SET search_path TO {}, public").format(
+                        sql.Identifier(schema_name)
+                    )
+                )
+        except Exception as e:
+            logger.warning(f"Failed to set search_path for {alias}: {e}")
 
     def get_user(self, validated_token):
         """

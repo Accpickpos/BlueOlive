@@ -38,8 +38,26 @@ from .models import (
     Tender,
 )
 from .price_validation_service import PriceValidationService
+from .tax import default_tax_code
 
 logger = logging.getLogger(__name__)
+
+
+def stock_unit_cost(stock_code) -> Decimal:
+    """
+    The stock item's unit cost (average cost, else cost price) for a line sent
+    without one, so the line's profit isn't the whole sale value.
+    """
+    if not stock_code:
+        return Decimal("0")
+    item = (
+        StockItem.objects.filter(stock_code=stock_code)
+        .values("average_cost", "cost_price")
+        .first()
+    )
+    if not item:
+        return Decimal("0")
+    return Decimal(item["average_cost"] or item["cost_price"] or 0)
 
 
 def sale_stock_fields(line, stock_item):
@@ -263,12 +281,17 @@ class CashSaleService:
 
     @staticmethod
     @transaction.atomic
-    def post_cash_sale(cash_sale):
+    def post_cash_sale(cash_sale, allow_negative_stock=False):
         """
         Post a cash sale - update stock and create movements.
 
         Args:
             cash_sale: CashSale instance
+            allow_negative_stock: skip the Allow Negative Quantities check.
+                Used for sales captured offline: the goods have already left
+                the shop, so rejecting the sync would only lose the record
+                of a real sale. Stock goes negative and shows up in stock
+                enquiries instead.
 
         Returns:
             CashSale: Updated cash sale
@@ -300,7 +323,8 @@ class CashSaleService:
                     # Previously this block ran unconditionally regardless
                     # of the per-item flag.
                     if (
-                        not stock_item.allow_negative_quantities
+                        not allow_negative_stock
+                        and not stock_item.allow_negative_quantities
                         and stock_item.quantity_on_hand < line.quantity
                     ):
                         raise InsufficientStock(
@@ -971,7 +995,11 @@ class LaybyeService:
                         discount_percentage=line_data.get(
                             "discount_percentage", Decimal("0.00")
                         ),
-                        tax_code=line_data.get("tax_code", 1),
+                        tax_code=(
+                            line_data["tax_code"]
+                            if line_data.get("tax_code") is not None
+                            else default_tax_code()
+                        ),
                     )
 
                     # line_total is excl-VAT here (LaybyeLine has its own
@@ -2041,7 +2069,13 @@ class RepairService:
                 "discount_percentage": Decimal(
                     str(line_data.get("discount_percentage") or 0)
                 ),
-                "cost_price": Decimal(str(line_data.get("cost_price") or 0)),
+                "cost_price": Decimal(str(line_data.get("cost_price") or 0))
+                or stock_unit_cost(line_data.get("stock_code")),
+                "tax_code": (
+                    line_data["tax_code"]
+                    if line_data.get("tax_code") is not None
+                    else default_tax_code()
+                ),
             }
             for line_data in lines_data
         ]
@@ -2069,7 +2103,7 @@ class RepairService:
                     discount_percentage=line_data.get(
                         "discount_percentage", Decimal("0.00")
                     ),
-                    tax_code=line_data.get("tax_code", 1),
+                    tax_code=line_data["tax_code"],
                     cost_price=line_data.get("cost_price", Decimal("0.00")),
                 )
                 CashSaleLine.objects.create(
@@ -2082,7 +2116,7 @@ class RepairService:
                     discount_percentage=line_data.get(
                         "discount_percentage", Decimal("0.00")
                     ),
-                    tax_code=line_data.get("tax_code", 1),
+                    tax_code=line_data["tax_code"],
                     line_total=calc["line_total"],
                     vat_amount=calc["vat_amount"],
                     cost_price=line_data.get("cost_price", Decimal("0.00")),
@@ -2149,7 +2183,7 @@ class RepairService:
                 discount_percentage=line_data.get(
                     "discount_percentage", Decimal("0.00")
                 ),
-                tax_code=line_data.get("tax_code", 1),
+                tax_code=line_data["tax_code"],
                 cost_price=line_data.get("cost_price", Decimal("0.00")),
             )
 

@@ -516,8 +516,6 @@ class Invoice(TimeStampedModel):
         automatically adjusts the prices of individual items in proportion
         to the new total price."
         """
-        from .calculation_service import CalculationService
-
         target_total = Decimal(str(target_total))
         if target_total <= 0:
             raise ValidationError("Target total must be greater than zero.")
@@ -541,12 +539,7 @@ class Invoice(TimeStampedModel):
             current_incl = line.line_total + line.vat_amount
             new_incl = (current_incl * ratio).quantize(Decimal("0.01"))
 
-            is_taxable = line.tax_code in CalculationService.TAXABLE_TAX_CODES
-            vat_factor = (
-                (Decimal(1) + line.vat_rate / Decimal(100))
-                if is_taxable
-                else Decimal(1)
-            )
+            vat_factor = Decimal(1) + line.vat_rate / Decimal(100)
             new_excl = new_incl / vat_factor
 
             discount_factor = (Decimal(100) - line.discount_percentage) / Decimal(100)
@@ -564,12 +557,7 @@ class Invoice(TimeStampedModel):
         residual = target_total - self.total_amount
         if residual != 0:
             largest_line = self.lines.get(pk=largest_line_id)
-            is_taxable = largest_line.tax_code in CalculationService.TAXABLE_TAX_CODES
-            vat_factor = (
-                (Decimal(1) + largest_line.vat_rate / Decimal(100))
-                if is_taxable
-                else Decimal(1)
-            )
+            vat_factor = Decimal(1) + largest_line.vat_rate / Decimal(100)
             discount_factor = (
                 Decimal(100) - largest_line.discount_percentage
             ) / Decimal(100)
@@ -649,14 +637,17 @@ class InvoiceLine(TimeStampedModel):
     # ==========================================
 
     tax_code = models.PositiveIntegerField(
-        default=1, help_text="Tax Code (1=Standard 15%)"
+        default=1, help_text="Admin tax code number (Settings > Tax Codes); 0 = no VAT"
     )
 
+    # Snapshot of the admin rate for tax_code, stamped by save() when the
+    # line is created or its tax code changes, so a later change to the
+    # admin rate doesn't silently re-price existing invoices.
     vat_rate = models.DecimalField(
         max_digits=5,
         decimal_places=2,
-        default=Decimal("14.00"),
-        help_text="VAT Rate % (14% South African VAT)",
+        default=Decimal("0.00"),
+        help_text="VAT rate % taken from the line's admin tax code",
     )
 
     # ==========================================
@@ -736,6 +727,16 @@ class InvoiceLine(TimeStampedModel):
     def save(self, *args, **kwargs):
         """Auto-calculate line totals before saving."""
         from .calculation_service import CalculationService
+        from .tax import vat_percent_for_code
+
+        tax_code_changed = self._state.adding or (
+            InvoiceLine.objects.filter(pk=self.pk)
+            .values_list("tax_code", flat=True)
+            .first()
+            != self.tax_code
+        )
+        if tax_code_changed:
+            self.vat_rate = vat_percent_for_code(self.tax_code)
 
         calc = CalculationService.calculate_line_totals(
             quantity=self.quantity,
@@ -810,6 +811,16 @@ class CashSale(TimeStampedModel):
     is_posted = models.BooleanField(default=False)
     is_cancelled = models.BooleanField(default=False)
 
+    # Offline mode. The till generates client_reference when the sale is
+    # rung up; it's the idempotency key that makes replaying a queued sale
+    # safe (a retry after a dropped response returns the existing sale
+    # instead of posting stock and cash control twice). captured_offline /
+    # offline_captured_at record that the sale happened during an outage and
+    # when — sale_time is auto_now_add, so it holds the sync time instead.
+    client_reference = models.UUIDField(null=True, blank=True, unique=True)
+    captured_offline = models.BooleanField(default=False)
+    offline_captured_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         ordering = ["-sale_date", "-sale_time"]
         indexes = [
@@ -864,7 +875,7 @@ class CashSale(TimeStampedModel):
         and like JobCardLine), so this doesn't add a separate vat_amount —
         mirrors JobCard.apply_set_price.
         """
-        from .calculation_service import CalculationService
+        from .tax import vat_fraction_for_code
 
         target_total = Decimal(str(target_total))
         if target_total <= 0:
@@ -883,10 +894,7 @@ class CashSale(TimeStampedModel):
 
         for line in lines:
             new_incl = (line.line_total * ratio).quantize(Decimal("0.01"))
-            is_taxable = line.tax_code in CalculationService.TAXABLE_TAX_CODES
-            vat_factor = (
-                (Decimal(1) + CalculationService.VAT_RATE) if is_taxable else Decimal(1)
-            )
+            vat_factor = Decimal(1) + vat_fraction_for_code(line.tax_code)
             new_excl = new_incl / vat_factor
 
             discount_factor = (Decimal(100) - line.discount_percentage) / Decimal(100)
@@ -901,10 +909,7 @@ class CashSale(TimeStampedModel):
         residual = target_total - self.total_amount
         if residual != 0:
             largest_line = self.lines.get(pk=largest_line_id)
-            is_taxable = largest_line.tax_code in CalculationService.TAXABLE_TAX_CODES
-            vat_factor = (
-                (Decimal(1) + CalculationService.VAT_RATE) if is_taxable else Decimal(1)
-            )
+            vat_factor = Decimal(1) + vat_fraction_for_code(largest_line.tax_code)
             discount_factor = (
                 Decimal(100) - largest_line.discount_percentage
             ) / Decimal(100)
@@ -1524,7 +1529,7 @@ class JobCard(TimeStampedModel):
         Note JobCardLine.line_total is VAT-inclusive (unlike InvoiceLine),
         so unlike Invoice this doesn't need to add a separate vat_amount.
         """
-        from .calculation_service import CalculationService
+        from .tax import vat_fraction_for_code
 
         target_total = Decimal(str(target_total))
         if target_total <= 0:
@@ -1543,10 +1548,7 @@ class JobCard(TimeStampedModel):
 
         for line in lines:
             new_incl = (line.line_total * ratio).quantize(Decimal("0.01"))
-            is_taxable = line.tax_code in CalculationService.TAXABLE_TAX_CODES
-            vat_factor = (
-                (Decimal(1) + CalculationService.VAT_RATE) if is_taxable else Decimal(1)
-            )
+            vat_factor = Decimal(1) + vat_fraction_for_code(line.tax_code)
             new_excl = new_incl / vat_factor
 
             discount_factor = (Decimal(100) - line.discount_percentage) / Decimal(100)
@@ -1561,10 +1563,7 @@ class JobCard(TimeStampedModel):
         residual = target_total - self.total_amount
         if residual != 0:
             largest_line = self.lines.get(pk=largest_line_id)
-            is_taxable = largest_line.tax_code in CalculationService.TAXABLE_TAX_CODES
-            vat_factor = (
-                (Decimal(1) + CalculationService.VAT_RATE) if is_taxable else Decimal(1)
-            )
+            vat_factor = Decimal(1) + vat_fraction_for_code(largest_line.tax_code)
             discount_factor = (
                 Decimal(100) - largest_line.discount_percentage
             ) / Decimal(100)

@@ -28,7 +28,7 @@ export interface LineItem {
   quantity: number;
   unit_price: number;
   discount_percentage?: number;
-  tax_code: number | string; // 0 = ZERO, 1 = STANDARD (14%), 2 = REDUCED, or 'ZERO', 'STANDARD', 'REDUCED'
+  tax_code: number | string; // admin tax code number (Settings > Tax Codes); 0 = no VAT. 'default' = admin default (see lib/taxCodes)
   cost_price?: number;
   
   // Alternative field names (used in some components)
@@ -93,7 +93,7 @@ export interface LaybyeCreateLineData {
   quantity: number;
   unit_price: number;
   discount_percentage?: number;
-  tax_code?: number; // 1 = Standard (14%), 0 = Zero-rated
+  tax_code?: number; // admin tax code number (Settings > Tax Codes); 0 = no VAT
   cost_price?: number;
   station_number?: number;
 }
@@ -1377,7 +1377,8 @@ export class POSTransactionAPI {
     customer_name?: string;
     reason: string;
     station_number?: number;
-    lines: Array<{ line_number: number; stock_code: string; description: string; quantity: number; unit_price: number; tax_code: number }>;
+    // tax_code omitted -> the server uses the base tax code from Settings
+    lines: Array<{ line_number: number; stock_code: string; description: string; quantity: number; unit_price: number; tax_code?: number }>;
   }): Promise<TransactionResponse> {
     return this.request('POST', ENDPOINTS.POS.CASH_RETURNS, data);
   }

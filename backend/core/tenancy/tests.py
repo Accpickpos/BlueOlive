@@ -536,6 +536,211 @@ class RegisterTenantConnectionEvictsStaleBaseAliasTestCase(SimpleTestCase):
         )
 
 
+class _FakeShops:
+    """Minimal stand-in for ShopUser.get_active_shops()'s queryset."""
+
+    def __init__(self, shops):
+        self._shops = list(shops)
+
+    def order_by(self, *args):
+        return self
+
+    def first(self):
+        return self._shops[0] if self._shops else None
+
+
+def _fake_user(shops, admin=False):
+    shop_ids = {s.id for s in shops}
+    return SimpleNamespace(
+        id=7,
+        tenant_id=1,
+        current_shop_id=None,
+        can_access_shop=lambda shop_id: admin or shop_id in shop_ids,
+        get_active_shops=lambda: _FakeShops(shops),
+    )
+
+
+class JWTShopBindingTestCase(SimpleTestCase):
+    """
+    Regression tests for main-shop data showing up inside other shops.
+
+    TenantJWTAuthentication.get_user() used to call
+    register_tenant_connection(tenant) with no shop, which repointed the
+    tenant-wide db_alias (used for every sales/stock/creditor query) at
+    tenant.shops.first() - the main shop - AFTER TenantMiddleware had already
+    bound the request to the correct shop. _resolve_and_bind_shop() now
+    re-binds the connection to the shop the authenticated user is allowed to
+    use for this request.
+    """
+
+    def setUp(self):
+        from unittest.mock import patch
+
+        from tenancy.jwt_authentication import TenantJWTAuthentication
+
+        self.main = SimpleNamespace(id=1, name="Main", schema_name="main_shop")
+        self.branch = SimpleNamespace(id=2, name="Branch", schema_name="branch_shop")
+        self.tenant = SimpleNamespace(id=1, db_alias="tenant_1")
+        self.auth = TenantJWTAuthentication()
+
+        self.register = patch(
+            "tenancy.jwt_authentication.register_tenant_connection"
+        ).start()
+        patch(
+            "tenancy.jwt_authentication.get_current_tenant",
+            return_value=self.tenant,
+        ).start()
+        patch.object(TenantJWTAuthentication, "_apply_search_path").start()
+        self.addCleanup(patch.stopall)
+
+    def _request(self, shop, source, session=None):
+        return SimpleNamespace(shop=shop, shop_source=source, session=session or {})
+
+    def test_binds_connection_to_resolved_shop_not_main(self):
+        user = _fake_user([self.main, self.branch], admin=True)
+        request = self._request(self.branch, "session")
+
+        self.auth._resolve_and_bind_shop(request, user)
+
+        self.register.assert_called_once_with(self.tenant, shop=self.branch)
+        self.assertEqual(user.current_shop_id, self.branch.id)
+
+    def test_unassigned_session_shop_falls_back_to_users_own_shop(self):
+        user = _fake_user([self.branch])  # cashier assigned to branch only
+        session = {"current_shop_id": self.main.id}
+        request = self._request(self.main, "session", session)
+
+        self.auth._resolve_and_bind_shop(request, user)
+
+        self.register.assert_called_once_with(self.tenant, shop=self.branch)
+        self.assertEqual(session["current_shop_id"], self.branch.id)
+        self.assertIs(request.shop, self.branch)
+
+    def test_explicit_header_for_unassigned_shop_is_rejected(self):
+        from rest_framework.exceptions import PermissionDenied
+
+        user = _fake_user([self.branch])
+        request = self._request(self.main, "header")
+
+        with self.assertRaises(PermissionDenied):
+            self.auth._resolve_and_bind_shop(request, user)
+        self.register.assert_not_called()
+
+    def test_no_shop_resolved_uses_users_shop_not_tenant_first(self):
+        user = _fake_user([self.branch])
+        request = self._request(None, None)
+
+        self.auth._resolve_and_bind_shop(request, user)
+
+        self.register.assert_called_once_with(self.tenant, shop=self.branch)
+
+    def test_user_without_shops_gets_no_shop_schema(self):
+        user = _fake_user([])
+        request = self._request(None, None)
+
+        self.auth._resolve_and_bind_shop(request, user)
+
+        self.register.assert_called_once_with(self.tenant, public_only=True)
+        self.assertIsNone(user.current_shop_id)
+
+
+class RegisterTenantConnectionUsesRequestShopTestCase(SimpleTestCase):
+    """register_tenant_connection(tenant) without a shop, called mid-request,
+    must keep the request's shop rather than jumping to tenant.shops.first()."""
+
+    def setUp(self):
+        from tenancy.tenant_context import clear_current
+
+        self.main = SimpleNamespace(name="Main", schema_name="main_shop")
+        self.branch = SimpleNamespace(name="Branch", schema_name="branch_shop")
+        main, branch = self.main, self.branch
+
+        class _Shops:
+            def first(self):
+                return main
+
+            def filter(self, schema_name=None, **kwargs):
+                match = branch if schema_name == branch.schema_name else None
+                return SimpleNamespace(first=lambda: match)
+
+        self.tenant = SimpleNamespace(
+            id=99,
+            name="Ctx Tenant",
+            db_alias="tenant_ctx_test",
+            db_name="ctx_test_db",
+            db_host="localhost",
+            db_port=5432,
+            shops=_Shops(),
+        )
+        for alias in (
+            self.tenant.db_alias,
+            f"{self.tenant.db_alias}_main",
+            f"{self.tenant.db_alias}_branch",
+        ):
+            self.addCleanup(connections.databases.pop, alias, None)
+        self.addCleanup(clear_current)
+
+    def _search_path(self):
+        return connections.databases[self.tenant.db_alias]["OPTIONS"]["options"]
+
+    def test_uses_current_request_shop(self):
+        from tenancy.tenant_context import set_current_shop, set_current_tenant
+
+        set_current_tenant(self.tenant)
+        set_current_shop(self.branch.schema_name)
+
+        register_tenant_connection(self.tenant)
+
+        self.assertIn('"branch_shop"', self._search_path())
+
+    def test_public_only(self):
+        register_tenant_connection(self.tenant, public_only=True)
+
+        self.assertIn('"public"', self._search_path())
+        self.assertNotIn("main_shop", self._search_path())
+
+
+class SessionShopBeatsJwtClaimTestCase(TestCase):
+    """After /tenants/switch-shop/ (which only updates the session), the
+    login-time current_shop_id JWT claim must not drag the user back."""
+
+    def test_session_shop_wins_over_jwt_claim(self):
+        from rest_framework_simplejwt.tokens import AccessToken
+
+        tenant = Tenant.objects.create(
+            name="Switch Tenant",
+            slug="switch-tenant",
+            subdomain="switch-tenant",
+            db_name="switch_db",
+            db_user="u",
+            db_password="p",  # nosec - test fixture
+            db_host="localhost",
+            db_port=5432,
+        )
+        main = Shop.objects.create(
+            tenant=tenant, name="Main", schema_name="sw_main", subdomain="sw-main"
+        )
+        branch = Shop.objects.create(
+            tenant=tenant,
+            name="Branch",
+            schema_name="sw_branch",
+            subdomain="sw-branch",
+        )
+
+        token = AccessToken()
+        token["current_shop_id"] = main.id
+        request = RequestFactory().get("/api/v1/pos/cash-sales/")
+        request.COOKIES["access_token"] = str(token)
+        request.session = {"current_shop_id": branch.id}
+
+        shop = TenantMiddleware(get_response=lambda r: None)._identify_shop(
+            request, tenant
+        )
+
+        self.assertEqual(shop, branch)
+        self.assertEqual(request.shop_source, "session")
+
+
 if __name__ == "__main__":
     import sys
 

@@ -38,7 +38,14 @@ def _value_profit(lines):
     return value, value - sum((ln["cost"] for ln in lines), ZERO)
 
 
-def sales_gp_report(debtors, report_date, salesman_keys=None, start_dno=None, stop_dno=None, skip_zero_mtd=False):
+def sales_gp_report(
+    debtors,
+    report_date,
+    salesman_keys=None,
+    start_dno=None,
+    stop_dno=None,
+    skip_zero_mtd=False,
+):
     """
     MTD and YTD sales, profit and GP% per account, in account number order.
 
@@ -64,13 +71,17 @@ def sales_gp_report(debtors, report_date, salesman_keys=None, start_dno=None, st
     ]
 
     month_start = report_date.replace(day=1)
-    sales = _account_sales([d.id for d in accounts], date(report_date.year, 1, 1), report_date)
+    sales = _account_sales(
+        [d.id for d in accounts], date(report_date.year, 1, 1), report_date
+    )
 
     rows = []
     for d in accounts:
         lines = sales.get(d.id, [])
         sales_ytd, profit_ytd = _value_profit(lines)
-        sales_mtd, profit_mtd = _value_profit([ln for ln in lines if ln["date"] >= month_start])
+        sales_mtd, profit_mtd = _value_profit(
+            [ln for ln in lines if ln["date"] >= month_start]
+        )
         if not d.is_active and not lines:
             continue
         if skip_zero_mtd and not sales_mtd and not profit_mtd:
@@ -89,7 +100,10 @@ def sales_gp_report(debtors, report_date, salesman_keys=None, start_dno=None, st
             }
         )
 
-    totals = {f: sum((r[f] for r in rows), ZERO) for f in ("sales_mtd", "profit_mtd", "sales_ytd", "profit_ytd")}
+    totals = {
+        f: sum((r[f] for r in rows), ZERO)
+        for f in ("sales_mtd", "profit_mtd", "sales_ytd", "profit_ytd")
+    }
     totals["gp_pct_mtd"] = _pct(totals["profit_mtd"], totals["sales_mtd"])
     totals["gp_pct_ytd"] = _pct(totals["profit_ytd"], totals["sales_ytd"])
     return {
@@ -117,7 +131,9 @@ def ytd_sales_report(debtors, report_date, ignore_inactive=True, sort="numeric")
     if ignore_inactive:
         debtors = debtors.filter(is_active=True)
     accounts = list(_sort_debtors(debtors, sort))
-    sales = _account_sales([d.id for d in accounts], date(report_date.year, 1, 1), report_date)
+    sales = _account_sales(
+        [d.id for d in accounts], date(report_date.year, 1, 1), report_date
+    )
 
     current_month = report_date.month
     past_months = current_month - 1
@@ -133,7 +149,11 @@ def ytd_sales_report(debtors, report_date, ignore_inactive=True, sort="numeric")
                 "name": d.dname,
                 "current": months[current_month - 1],
                 "total_past": total_past,
-                "ave_past": (total_past / past_months).quantize(Decimal("0.01")) if past_months else ZERO,
+                "ave_past": (
+                    (total_past / past_months).quantize(Decimal("0.01"))
+                    if past_months
+                    else ZERO
+                ),
                 "months": months,
             }
         )
@@ -150,7 +170,11 @@ def ytd_sales_report(debtors, report_date, ignore_inactive=True, sort="numeric")
         "totals": {
             "current": month_totals[current_month - 1],
             "total_past": total_past,
-            "ave_past": (total_past / past_months).quantize(Decimal("0.01")) if past_months else ZERO,
+            "ave_past": (
+                (total_past / past_months).quantize(Decimal("0.01"))
+                if past_months
+                else ZERO
+            ),
             "months": month_totals,
         },
     }

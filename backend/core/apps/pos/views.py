@@ -10,6 +10,7 @@ from decimal import Decimal
 from apps.common.mixins import ModuleFunctionPermissionMixin
 from apps.shop_filter_mixin import ShopFilterMixin
 from django.core.exceptions import ValidationError
+from django.db import IntegrityError
 from django.db import router as db_router
 from django.db import transaction
 from django.db.models import Count, Sum
@@ -87,7 +88,6 @@ from .serializers import (
     TransactionQuerySerializer,
 )
 from .services import (
-    sale_stock_fields,
     CashAChequeService,
     CashControlService,
     CashReturnService,
@@ -97,7 +97,10 @@ from .services import (
     QuotationService,
     ReceiptOnAccountService,
     RepairService,
+    sale_stock_fields,
+    stock_unit_cost,
 )
+from .tax import default_tax_code
 
 logger = logging.getLogger(__name__)
 
@@ -127,6 +130,7 @@ class CashSaleViewSet(
         "apply_subtotal_discount": "TRANSACTIONS",
         "apply_set_price": "TRANSACTIONS",
         "check_prices": "ENQUIRY",
+        "tax_codes": "ENQUIRY",
     }
     queryset = CashSale.objects.all()
     permission_classes = [IsAuthenticated]
@@ -180,6 +184,16 @@ class CashSaleViewSet(
         the same transaction means an InsufficientStock failure rolls the
         whole sale back instead of leaving an orphaned unposted sale.
         """
+        # Offline mode replays queued sales, and a replay can follow a request
+        # that did reach the server but whose response was lost. The till's
+        # client_reference makes that safe: hand back the sale it already
+        # created (200, not 201) instead of posting stock and cash twice.
+        existing = self._existing_offline_sale(request.data.get("client_reference"))
+        if existing is not None:
+            return Response(
+                CashSaleDetailSerializer(existing).data, status=status.HTTP_200_OK
+            )
+
         serializer = self.get_serializer(data=request.data)
         serializer.is_valid(raise_exception=True)
 
@@ -187,13 +201,28 @@ class CashSaleViewSet(
         # The POS screen doesn't send one — default to the logged-in user,
         # same as QuotationViewSet.convert_to_cash_sale.
         save_kwargs = {}
-        if not serializer.validated_data.get("cashier") and request.user.is_authenticated:
+        if (
+            not serializer.validated_data.get("cashier")
+            and request.user.is_authenticated
+        ):
             save_kwargs["cashier"] = request.user
 
+        captured_offline = bool(serializer.validated_data.get("captured_offline"))
         try:
             with transaction.atomic():
                 instance = serializer.save(**save_kwargs)
-                CashSaleService.post_cash_sale(instance)
+                CashSaleService.post_cash_sale(
+                    instance, allow_negative_stock=captured_offline
+                )
+        except IntegrityError:
+            # Two replays of the same sale raced past the check above; the
+            # loser's transaction rolled back, so return the winner's sale.
+            existing = self._existing_offline_sale(request.data.get("client_reference"))
+            if existing is None:
+                raise
+            return Response(
+                CashSaleDetailSerializer(existing).data, status=status.HTTP_200_OK
+            )
         except (
             InsufficientStock,
             InvalidDocumentState,
@@ -208,6 +237,35 @@ class CashSaleViewSet(
         return Response(
             response_serializer.data, status=status.HTTP_201_CREATED, headers=headers
         )
+
+    @action(detail=False, methods=["get"], url_path="tax-codes")
+    def tax_codes(self, request):
+        """
+        Active admin tax codes for the POS screens' VAT preview and Tax
+        dropdowns, under POS permissions (cashiers may not have Settings
+        access). Shared by every POS document type, not just cash sales.
+        """
+        from apps.settings.models import TaxCode
+
+        codes = (
+            TaxCode.objects.filter(is_active=True)
+            .order_by("code")
+            .values("code", "description", "rate", "is_default")
+        )
+        # The base tax code from Settings (System Configuration), so new
+        # lines start on it rather than on whichever code the till guesses.
+        return Response({"results": list(codes), "default_code": default_tax_code()})
+
+    @staticmethod
+    def _existing_offline_sale(client_reference):
+        """The sale already created for this till-generated reference, if any."""
+        if not client_reference:
+            return None
+        try:
+            return CashSale.objects.filter(client_reference=client_reference).first()
+        except ValidationError:
+            # Not a valid UUID — let the serializer report it.
+            return None
 
     def get_queryset(self):
         """Optimize queryset."""
@@ -1306,13 +1364,17 @@ class JobCardViewSet(
             quantity = Decimal(str(item_data.get("quantity", 1)))
             unit_price = Decimal(str(item_data.get("unit_price", 0)))
             discount_percentage = Decimal(str(item_data.get("discount_percentage", 0)))
-            cost_price = Decimal(str(item_data.get("cost_price", 0)))
+            cost_price = Decimal(
+                str(item_data.get("cost_price") or 0)
+            ) or stock_unit_cost(item_data.get("stock_code"))
 
-            # 'STANDARD' was accepted as a tax_code alias for 1 by the old
-            # hand-rolled calculation below — normalize before handing off to
-            # CalculationService, which only recognizes the int form.
-            raw_tax_code = item_data.get("tax_code", 1)
-            tax_code = 1 if raw_tax_code == "STANDARD" else raw_tax_code
+            # No tax code (or the old 'STANDARD' alias) means the base tax
+            # code from Settings - CalculationService only takes the int form.
+            raw_tax_code = item_data.get("tax_code")
+            if raw_tax_code in (None, "", "STANDARD"):
+                tax_code = default_tax_code()
+            else:
+                tax_code = raw_tax_code
 
             calc = CalculationService.calculate_line_totals(
                 quantity=quantity,

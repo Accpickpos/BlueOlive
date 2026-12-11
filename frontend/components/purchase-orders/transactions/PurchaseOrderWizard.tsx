@@ -16,6 +16,7 @@ import { getApiErrorMessage } from '@/lib/api';
 import { CreditorPicker } from '@/components/creditors';
 import { StockItemPicker } from '@/components/pos';
 import { toLocalISODate } from '@/lib/localDate';
+import { DEFAULT_TAX, NO_VAT_CODE, resolveTaxCode, taxCodeLabel, useTaxCodes } from '@/lib/taxCodes';
 
 interface PurchaseOrderWizardProps {
   onComplete: () => void;
@@ -48,7 +49,9 @@ export interface WizardLineItem {
   stock_description?: string;
   quantity: number;
   current_cost: number;
-  tax_code: string;
+  /** Admin tax code number (Settings > Tax Codes); 0 = no VAT. */
+  tax_code: number;
+  /** That code's rate (percent) when the line was added. */
   tax_rate: number;
   total_cost: number;
   total_vat: number;
@@ -129,7 +132,7 @@ export function PurchaseOrderWizard({ onComplete, onCancel }: PurchaseOrderWizar
               stock_item: item.stock_code,
               quantity_ordered: item.quantity,
               unit_cost: item.current_cost,
-              tax_code: item.tax_code === 'Z' ? 2 : 1,
+              tax_code: item.tax_code,
               comments: item.comments || '',
               expense_category: item.expense_category ?? undefined,
             })),
@@ -166,7 +169,7 @@ export function PurchaseOrderWizard({ onComplete, onCancel }: PurchaseOrderWizar
   };
 
   const lineItemsTotal = lineItems.reduce((sum, item) => sum + item.total_cost, 0);
-  const vat = lineItemsTotal * 0.15;
+  const vat = lineItems.reduce((sum, item) => sum + item.total_vat, 0);
 
   return (
     <div className="bg-white rounded-lg shadow-lg">
@@ -226,7 +229,7 @@ export function PurchaseOrderWizard({ onComplete, onCancel }: PurchaseOrderWizar
                 <span className="font-medium">R {lineItemsTotal.toFixed(2)}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-gray-600">VAT (15%):</span>
+                <span className="text-gray-600">VAT:</span>
                 <span className="font-medium">R {vat.toFixed(2)}</span>
               </div>
               <div className="flex justify-between border-t pt-2 text-base">
@@ -436,8 +439,9 @@ function LineItemsStep({
     stock_description: '',
     quantity: 1,
     current_cost: 0,
-    tax_code: 'T',
-    tax_rate: 15,
+    // Admin default code until the user picks one (codes may still be loading).
+    tax_code: DEFAULT_TAX as number | string,
+    tax_rate: 0,
     total_cost: 0,
     total_vat: 0,
     comments: '',
@@ -459,8 +463,8 @@ function LineItemsStep({
       stock_description: '',
       quantity: 1,
       current_cost: 0,
-      tax_code: 'T',
-      tax_rate: 15,
+      tax_code: DEFAULT_TAX,
+      tax_rate: 0,
       total_cost: 0,
       total_vat: 0,
       comments: '',
@@ -469,15 +473,21 @@ function LineItemsStep({
       sales_mtd_quantity: undefined,
     });
 
+  const { codes: taxCodes, defaultCode, rateFor } = useTaxCodes();
+
   const handleAddItem = () => {
     if (!newItem.stock_code) return;
+    const taxCode = resolveTaxCode(newItem.tax_code, defaultCode);
+    const rate = rateFor(taxCode);
     const total = newItem.quantity * newItem.current_cost;
-    const vat = total * 0.15;
+    const vat = total * rate;
     setLineItems([
       ...lineItems,
       {
         ...newItem,
         line_number: lineItems.length + 1,
+        tax_code: taxCode,
+        tax_rate: rate * 100,
         total_cost: total,
         total_vat: vat,
       },
@@ -503,6 +513,7 @@ function LineItemsStep({
                     current_cost: item.cost_price,
                     quantity_on_hand: item.quantity_on_hand,
                     sales_mtd_quantity: item.sales_mtd_quantity,
+                    tax_code: item.tax_code_number ?? DEFAULT_TAX,
                   }))
                 }
                 placeholder={newItem.stock_code || 'Search stock...'}
@@ -531,13 +542,14 @@ function LineItemsStep({
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">Tax</label>
               <select
-                value={newItem.tax_code}
-                onChange={(e) => setNewItem({ ...newItem, tax_code: e.target.value })}
+                value={resolveTaxCode(newItem.tax_code, defaultCode)}
+                onChange={(e) => setNewItem({ ...newItem, tax_code: Number(e.target.value) })}
                 className="w-full px-2 py-1.5 border border-gray-300 rounded text-sm"
               >
-                <option value="T">Standard (15%)</option>
-                <option value="Z">Zero (0%)</option>
-                <option value="E">Exempt</option>
+                {taxCodes.map((c) => (
+                  <option key={c.code} value={c.code}>{taxCodeLabel(c)}</option>
+                ))}
+                <option value={NO_VAT_CODE}>No VAT</option>
               </select>
             </div>
             <div className="flex items-end">
@@ -653,7 +665,7 @@ function ReviewStep({
   lineItems: WizardLineItem[];
 }) {
   const subtotal = lineItems.reduce((sum, item) => sum + item.total_cost, 0);
-  const vat = subtotal * 0.15;
+  const vat = lineItems.reduce((sum, item) => sum + item.total_vat, 0);
 
   return (
     <div className="space-y-6">
@@ -696,7 +708,7 @@ function ReviewStep({
               <dd className="font-medium">R {subtotal.toFixed(2)}</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-gray-600">VAT (15%):</dt>
+              <dt className="text-gray-600">VAT:</dt>
               <dd className="font-medium">R {vat.toFixed(2)}</dd>
             </div>
             <div className="flex justify-between border-t pt-3 text-base">

@@ -469,7 +469,8 @@ class ExpenseReturnCreditNoteTests(CreditorsAuditFixesTestBase):
         self.assertEqual(cn.total_amount, Decimal("230.00"))
 
         txn = ExpenseCategoryTransaction.objects.get(
-            expense_category=self.expense_category, transaction_number=cn.transaction_number
+            expense_category=self.expense_category,
+            transaction_number=cn.transaction_number,
         )
         self.assertEqual(txn.amount_exclusive, Decimal("-200.00"))
         self.assertEqual(txn.source_type, "CN")
@@ -643,7 +644,10 @@ class ReportsEnquiriesSmokeTests(CreditorsAuditFixesTestBase):
         self.assertNotIn("banking_details", data["accounts"][1])
 
         data = self._get(
-            "reports/account_details/", address="delivery", sort="numeric", banking="yes"
+            "reports/account_details/",
+            address="delivery",
+            sort="numeric",
+            banking="yes",
         )
         first = data["accounts"][0]
         self.assertEqual(first["account_number"], "999")  # not text order
@@ -829,10 +833,24 @@ class ReportsEnquiriesSmokeTests(CreditorsAuditFixesTestBase):
         for params in (
             {"type": "x"},
             {"start_account": "1001", "stop_account": "999"},
-            {"type": "historical", "start_date": "2026-01-01", "end_date": "2026-02-01"},
+            {
+                "type": "historical",
+                "start_date": "2026-01-01",
+                "end_date": "2026-02-01",
+            },
             {"type": "historical", **supplier},
-            {"type": "monthly", "start_month": "2026-03", "end_month": "2026-02", **supplier},
-            {"type": "monthly", "start_month": "2026-01", "end_month": this_month, **supplier},
+            {
+                "type": "monthly",
+                "start_month": "2026-03",
+                "end_month": "2026-02",
+                **supplier,
+            },
+            {
+                "type": "monthly",
+                "start_month": "2026-01",
+                "end_month": this_month,
+                **supplier,
+            },
         ):
             response = self.client.get(
                 "/api/creditors/reports/remittance_advices/", params
@@ -884,7 +902,10 @@ class ReportsEnquiriesSmokeTests(CreditorsAuditFixesTestBase):
         self.assertEqual(float(data["totals"]["ytd_value"]), 660)
 
         data = self._expense_report(
-            report_date="2026-03-15", sort="numeric", include_zero="yes", stop_category=3
+            report_date="2026-03-15",
+            sort="numeric",
+            include_zero="yes",
+            stop_category=3,
         )
         self.assertEqual([r["number"] for r in data["rows"]], [2, 3])
 
@@ -997,7 +1018,9 @@ class ReportsEnquiriesSmokeTests(CreditorsAuditFixesTestBase):
 
     def test_purchase_history_stock_vs_all(self):
         # Stock: GRN net 100 less stock credit-note line net 50 (excl VAT).
-        data = self._get("enquiries/purchase_history/", year=2026, purchase_type="stock")
+        data = self._get(
+            "enquiries/purchase_history/", year=2026, purchase_type="stock"
+        )
         row = data["purchases"][0]
         self.assertEqual(Decimal(str(row["months"][2])), Decimal("50.00"))
         self.assertEqual(Decimal(str(row["total_purchases"])), Decimal("50.00"))
@@ -1007,7 +1030,9 @@ class ReportsEnquiriesSmokeTests(CreditorsAuditFixesTestBase):
         data = self._get("enquiries/purchase_history/", year=2026, purchase_type="all")
         row = data["purchases"][0]
         self.assertEqual(Decimal(str(row["months"][2])), Decimal("287.50"))
-        self.assertEqual(Decimal(str(data["summary"]["total_purchases"])), Decimal("287.50"))
+        self.assertEqual(
+            Decimal(str(data["summary"]["total_purchases"])), Decimal("287.50")
+        )
         self.assertEqual(sum(Decimal(str(m)) for m in row["months"][:2]), Decimal("0"))
 
     def test_individual_account_enquiry(self):
@@ -1049,7 +1074,9 @@ class ReportsEnquiriesSmokeTests(CreditorsAuditFixesTestBase):
         self.assertEqual(names[0], "Aardvark Zero")  # alphabetical default
         self.assertIn(zero.name, names)
 
-        data = self._get("enquiries/summary/age_analysis/", skip_zero="true", sort_by="N")
+        data = self._get(
+            "enquiries/summary/age_analysis/", skip_zero="true", sort_by="N"
+        )
         self.assertNotIn(zero.name, [r["name"] for r in data["rows"]])
         self.assertEqual(data["rows"][0]["account_number"], "0999")
 
@@ -1066,9 +1093,13 @@ class ReportsEnquiriesSmokeTests(CreditorsAuditFixesTestBase):
         lines = {line["key"]: line for line in data["lines"]}
         self.assertEqual(Decimal(str(lines["invoices"]["amount"])), Decimal("345.00"))
         self.assertEqual(lines["invoices"]["count"], 2)
-        self.assertEqual(Decimal(str(lines["credit_notes"]["amount"])), Decimal("57.50"))
+        self.assertEqual(
+            Decimal(str(lines["credit_notes"]["amount"])), Decimal("57.50")
+        )
         self.assertEqual(Decimal(str(lines["payments"]["amount"])), Decimal("100.00"))
-        self.assertEqual(Decimal(str(lines["debit_journals"]["amount"])), Decimal("25.00"))
+        self.assertEqual(
+            Decimal(str(lines["debit_journals"]["amount"])), Decimal("25.00")
+        )
         self.assertEqual(Decimal(str(data["net_movement"])), Decimal("212.50"))
         # Ending today, the new control balance ties to the account balances.
         self.assertEqual(
@@ -1096,9 +1127,7 @@ class ReportsEnquiriesSmokeTests(CreditorsAuditFixesTestBase):
         self.assertEqual(Decimal(str(data["total_credits"])), Decimal("157.50"))
         self.assertEqual(Decimal(str(data["total_charges"])), Decimal("25.00"))
         self.assertEqual(Decimal(str(data["closing_balance"])), Decimal("212.50"))
-        self.assertEqual(
-            Decimal(str(data["lines"][-1]["balance"])), Decimal("212.50")
-        )
+        self.assertEqual(Decimal(str(data["lines"][-1]["balance"])), Decimal("212.50"))
 
     def test_expense_categories_list(self):
         data = self._get("expense-categories/")
@@ -1151,11 +1180,19 @@ class RFCControlsTests(CreditorsAuditFixesTestBase):
             creditor=self.creditor,
             credit_date=date(2026, 3, 20),
             document_number="SCN-77",
-            lines=[{"rfc_line": line.id, "quantity": "4", "unit_cost": "90.00",
-                    "tax_code": self.tax_code.pk}],
+            lines=[
+                {
+                    "rfc_line": line.id,
+                    "quantity": "4",
+                    "unit_cost": "90.00",
+                    "tax_code": self.tax_code.pk,
+                }
+            ],
         )
         self.assertEqual(cn.total_amount, Decimal("414.00"))  # 4 × 90 + 15%
-        self.assertEqual(CreditorOpenItem.objects.get(credit_note=cn).balance_due, Decimal("-414.00"))
+        self.assertEqual(
+            CreditorOpenItem.objects.get(credit_note=cn).balance_due, Decimal("-414.00")
+        )
 
         self.stock_item.refresh_from_db()
         self.assertEqual(self.stock_item.quantity_on_hand, Decimal("40"))  # unchanged
@@ -1214,7 +1251,9 @@ class RFCControlsTests(CreditorsAuditFixesTestBase):
         self.assertEqual(current["totals"]["value_outstanding"], Decimal("900.00"))
         self.assertEqual(current["departments"][0]["department_name"], "Groceries")
 
-        march = rfc_services.rfc_value_report(period="2026-03", department_id=self.department.pk)
+        march = rfc_services.rfc_value_report(
+            period="2026-03", department_id=self.department.pk
+        )
         self.assertEqual(march["totals"]["quantity_returned"], Decimal("10"))
         april = rfc_services.rfc_value_report(period="2026-04")
         self.assertEqual(april["departments"], [])

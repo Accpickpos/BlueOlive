@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from rest_framework import serializers
 
 from .models import (
@@ -35,15 +37,54 @@ class StockFinderConfigSerializer(serializers.ModelSerializer):
             "custom_price_field_3",
             "webhook_enabled",
             "webhook_secret",
+            "sales_order_action",
+            "purchase_order_action",
+            "debtor_account",
+            "supplier_number",
+            "connection_key_prefix",
+            "connection_key_created_at",
+            "last_inbound_at",
+            "is_connected",
             "created_at",
             "updated_at",
         ]
-        read_only_fields = ["id", "last_sync", "created_at", "updated_at"]
+        read_only_fields = [
+            "id",
+            "last_sync",
+            "connection_key_prefix",
+            "connection_key_created_at",
+            "last_inbound_at",
+            "created_at",
+            "updated_at",
+        ]
         extra_kwargs = {
             "api_key": {"write_only": True},
             "api_secret": {"write_only": True},
             "webhook_secret": {"write_only": True},
+            # Stockfinder calls us with a connection key; these are only
+            # needed for the older outbound/webhook setup.
+            "base_url": {"required": False, "allow_blank": True},
         }
+
+    is_connected = serializers.SerializerMethodField()
+
+    def get_is_connected(self, obj):
+        return bool(obj.connection_key_hash) and obj.last_inbound_at is not None
+
+    def validate(self, data):
+        from .external_api import CUSTOM_PRICE_FIELDS
+
+        for i in (1, 2, 3):
+            name = data.get(f"custom_price_field_{i}")
+            if name and name not in CUSTOM_PRICE_FIELDS:
+                raise serializers.ValidationError(
+                    {
+                        f"custom_price_field_{i}": (
+                            f"Choose one of: {', '.join(CUSTOM_PRICE_FIELDS)}."
+                        )
+                    }
+                )
+        return data
 
 
 class StockFinderSalesOrderLineSerializer(serializers.ModelSerializer):
@@ -106,6 +147,42 @@ class StockFinderSalesOrderSerializer(serializers.ModelSerializer):
         ]
 
 
+class SalesOrderLineInputSerializer(serializers.Serializer):
+    stock_code = serializers.CharField(max_length=13, allow_blank=True, default="")
+    description = serializers.CharField(max_length=255, allow_blank=True, default="")
+    quantity = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.01"), default=Decimal("1")
+    )
+    unit_price = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0"), default=Decimal("0")
+    )
+    tax_amount = serializers.DecimalField(
+        max_digits=12, decimal_places=2, default=Decimal("0")
+    )
+    line_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, allow_null=True
+    )
+
+    def validate(self, data):
+        if data.get("line_total") is None:
+            data["line_total"] = data["quantity"] * data["unit_price"]
+        return data
+
+
+class PurchaseOrderLineInputSerializer(serializers.Serializer):
+    stock_code = serializers.CharField(max_length=13)
+    description = serializers.CharField(max_length=255, allow_blank=True, default="")
+    quantity = serializers.DecimalField(
+        max_digits=10, decimal_places=2, min_value=Decimal("0.01"), default=Decimal("1")
+    )
+    unit_cost = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0"), default=Decimal("0")
+    )
+    line_total = serializers.DecimalField(
+        max_digits=12, decimal_places=2, required=False, allow_null=True
+    )
+
+
 class StockFinderSalesOrderCreateSerializer(serializers.Serializer):
     """
     Serializer for creating a sales order from Stockfinder data.
@@ -132,11 +209,7 @@ class StockFinderSalesOrderCreateSerializer(serializers.Serializer):
     fitment_center = serializers.CharField(
         max_length=100, required=False, allow_blank=True
     )
-    lines = serializers.ListField(
-        child=serializers.DictField(child=serializers.CharField(allow_blank=True)),
-        required=False,
-        default=list,
-    )
+    lines = SalesOrderLineInputSerializer(many=True, required=False, default=list)
 
 
 class StockFinderPurchaseOrderLineSerializer(serializers.ModelSerializer):
@@ -206,8 +279,4 @@ class StockFinderPurchaseOrderCreateSerializer(serializers.Serializer):
     order_date = serializers.DateTimeField()
     expected_date = serializers.DateField(required=False, allow_null=True)
     notes = serializers.CharField(required=False, allow_blank=True)
-    lines = serializers.ListField(
-        child=serializers.DictField(child=serializers.CharField(allow_blank=True)),
-        required=False,
-        default=list,
-    )
+    lines = PurchaseOrderLineInputSerializer(many=True, required=False, default=list)

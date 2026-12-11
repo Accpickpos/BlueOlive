@@ -12,6 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { ArrowLeft, AlertCircle, CheckCircle, Plus, Trash2 } from 'lucide-react';
 import { toLocalISODate } from '@/lib/localDate';
+import { resolveTaxCode, useTaxCodes } from '@/lib/taxCodes';
 
 interface DraftLine {
   stock_code: string;
@@ -24,6 +25,7 @@ interface DraftLine {
 
 export default function CreateLaybyePage() {
   const router = useRouter();
+  const { defaultCode, rateFor } = useTaxCodes();
   const { user } = useAuth();
   const posAPI = usePOSAPI(user?.tenant?.slug);
   const [error, setError] = useState<string | null>(null);
@@ -58,7 +60,8 @@ export default function CreateLaybyePage() {
   const [draftItem, setDraftItem] = useState<{
     stock_code: string;
     description: string;
-    tax_code: number;
+    /** Item's admin tax code number; null = use the admin default. */
+    tax_code: number | null;
     cost_price: number;
   } | null>(null);
   const [draftQty, setDraftQty] = useState('1');
@@ -84,7 +87,7 @@ export default function CreateLaybyePage() {
         quantity: qty,
         unit_price: price,
         cost_price: draftItem.cost_price,
-        tax_code: draftItem.tax_code,
+        tax_code: resolveTaxCode(draftItem.tax_code, defaultCode),
       },
     ]);
     setDraftItem(null);
@@ -97,7 +100,7 @@ export default function CreateLaybyePage() {
   };
 
   const subtotal = lines.reduce((sum, l) => sum + l.quantity * l.unit_price, 0);
-  const vat = lines.reduce((sum, l) => sum + (l.tax_code === 1 ? l.quantity * l.unit_price * 0.14 : 0), 0);
+  const vat = lines.reduce((sum, l) => sum + l.quantity * l.unit_price * rateFor(l.tax_code), 0);
   const totalAmount = subtotal + vat;
   const depositAmount = parseFloat(formData.deposit_amount) || 0;
   const outstandingBalance = totalAmount - depositAmount;
@@ -287,7 +290,7 @@ export default function CreateLaybyePage() {
                       setDraftItem({
                         stock_code: item.stock_code,
                         description: item.description,
-                        tax_code: item.tax_code === 0 || item.tax_code === 'ZERO' ? 0 : 1,
+                        tax_code: item.tax_code_number,
                         cost_price: item.cost_price,
                       });
                       setDraftPrice(String(item.selling_price ?? ''));

@@ -1,0 +1,137 @@
+# Production stack: several web servers behind a load balancer, background
+# workers, a single scheduler, Redis and (optionally) Postgres.
+#
+#   cp deploy/.env.prod.example deploy/.env.prod   # then fill it in
+#   docker compose -f docker-compose.prod.yml --env-file deploy/.env.prod up -d --build
+#   docker compose -f docker-compose.prod.yml --env-file deploy/.env.prod up -d --scale web=5
+#
+# Full guide: backend/core/docs/SCALING.md
+
+x-backend: &backend
+  build: ./backend/core
+  image: blueolive-backend:${IMAGE_TAG:-latest}
+  restart: unless-stopped
+  env_file: ${ENV_FILE:-deploy/.env.prod}
+  environment:
+    CACHE_BACKEND: redis
+    REDIS_URL: redis://redis:6379/1
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/0
+    BACKUP_DIR: /backups
+    # nginx (lb) is one trusted proxy. Use 2 if a cloud load balancer or
+    # Cloudflare also sits in front of it.
+    NUM_PROXIES: ${NUM_PROXIES:-1}
+  volumes:
+    # Uploaded files must be shared by every web/worker container. On ONE
+    # host a named volume does that; across several hosts use NFS/EFS or
+    # object storage (see SCALING.md).
+    - media:/app/media
+  depends_on:
+    redis:
+      condition: service_healthy
+
+services:
+  # Remove this service if you use a managed Postgres (recommended once you
+  # have paying customers) and set DB_HOST in deploy/.env.prod instead.
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${DB_NAME:-blue_olive}
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in deploy/.env.prod}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # Runs once per deploy, BEFORE new web containers start. Migrations must
+  # never run from every web container at once - they'd race each other.
+  migrate:
+    <<: *backend
+    restart: "no"
+    command: >
+      sh -c "python manage.py migrate --noinput &&
+             python manage.py migrate_all_tenants &&
+             python manage.py collectstatic --noinput"
+    volumes:
+      - media:/app/media
+      - static:/app/staticfiles
+    depends_on:
+      redis:
+        condition: service_healthy
+      db:
+        condition: service_healthy
+
+  web:
+    <<: *backend
+    deploy:
+      replicas: ${WEB_REPLICAS:-3}
+    expose: ["8000"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-H", "Host: localhost", "http://localhost:8000/ready/"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  worker:
+    <<: *backend
+    command: ["celery", "-A", "core", "worker", "--loglevel=info", "--concurrency=${WORKER_CONCURRENCY:-4}"]
+    deploy:
+      replicas: ${WORKER_REPLICAS:-2}
+    volumes:
+      - media:/app/media
+      - backups:/backups
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # EXACTLY ONE beat, ever. Two would run day-end, month-end and backups twice.
+  beat:
+    <<: *backend
+    command: ["celery", "-A", "core", "beat", "--loglevel=info", "--schedule", "/tmp/celerybeat-schedule"]
+    deploy:
+      replicas: 1
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  # Load balancer: spreads API traffic across every healthy web container.
+  lb:
+    image: nginx:1.28-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./deploy/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - static:/srv/static:ro
+    depends_on:
+      - web
+
+volumes:
+  pgdata:
+  redis_data:
+  media:
+  static:
+  # Put this on a separate disk, and set BACKUP_UPLOAD_COMMAND so every run
+  # is also copied off the server.
+  backups:

@@ -310,6 +310,11 @@ class StockItemSerializer(serializers.ModelSerializer):
 
 class StockItemListSerializer(serializers.ModelSerializer):
     available_quantity = serializers.ReadOnlyField()
+    # tax_code is the TaxCode row's pk. Document lines carry the admin tax
+    # code *number* (TaxCode.code), which is what the line-item pickers need.
+    tax_code_number = serializers.IntegerField(
+        source="tax_code.code", read_only=True, allow_null=True
+    )
     department_detail = SalesDepartmentMinimalSerializer(
         source="department", read_only=True
     )
@@ -333,6 +338,7 @@ class StockItemListSerializer(serializers.ModelSerializer):
             "sales_mtd_quantity",
             "is_active",
             "tax_code",
+            "tax_code_number",
             "barcode",
         ]
 

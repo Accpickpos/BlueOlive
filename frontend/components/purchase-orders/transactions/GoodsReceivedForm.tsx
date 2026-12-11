@@ -5,6 +5,7 @@ import { Truck, Check, AlertTriangle, FileText } from 'lucide-react';
 import { purchaseOrdersApi } from '@/lib/purchaseOrdersApi';
 import { getApiErrorMessage } from '@/lib/api';
 import { toLocalISODate } from '@/lib/localDate';
+import { useTaxCodes } from '@/lib/taxCodes';
 
 interface GoodsReceivedFormProps {
   orderId?: number;
@@ -46,6 +47,7 @@ export function GoodsReceivedForm({ orderId, onComplete, onCancel }: GoodsReceiv
             quantity: Number(item.quantity),
             quantity_outstanding: Number(item.quantity_outstanding),
             current_cost: Number(item.base_price),
+            tax_code: item.tax_code,
             quantity_received: 0,
           }))
       );
@@ -66,16 +68,23 @@ export function GoodsReceivedForm({ orderId, onComplete, onCancel }: GoodsReceiv
     );
   };
 
+  // Each order line's admin tax code (Settings > Tax Codes) sets its VAT.
+  const { rateFor } = useTaxCodes();
+
   const calculateTotals = () => {
     const subtotal = lineItems.reduce((sum, item) => sum + item.quantity_received * item.current_cost, 0);
+    const vat = lineItems.reduce(
+      (sum, item) => sum + item.quantity_received * item.current_cost * rateFor(item.tax_code),
+      0
+    );
     const variance = lineItems.reduce(
       (sum, item) => sum + (item.quantity_received - item.quantity) * item.current_cost,
       0
     );
-    return { subtotal, variance };
+    return { subtotal, vat, variance };
   };
 
-  const { subtotal, variance } = calculateTotals();
+  const { subtotal, vat, variance } = calculateTotals();
 
   const handleSubmit = async () => {
     setLoading(true);
@@ -253,12 +262,12 @@ export function GoodsReceivedForm({ orderId, onComplete, onCancel }: GoodsReceiv
               <span className="font-medium">R {subtotal.toFixed(2)}</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-gray-600">VAT (14%):</span>
-              <span className="font-medium">R {(subtotal * 0.14).toFixed(2)}</span>
+              <span className="text-gray-600">VAT:</span>
+              <span className="font-medium">R {vat.toFixed(2)}</span>
             </div>
             <div className="flex justify-between border-t pt-2">
               <span className="font-semibold">Total:</span>
-              <span className="font-bold text-lg">R {(subtotal * 1.14).toFixed(2)}</span>
+              <span className="font-bold text-lg">R {(subtotal + vat).toFixed(2)}</span>
             </div>
           </div>
         </div>

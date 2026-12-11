@@ -202,7 +202,7 @@ export default function GasDetailPage() {
                       onChange={(e) => setReplacementPrice(e.target.value)}
                       disabled={reconciling}
                     />
-                    <p className="text-xs text-gray-500 mt-1">14% VAT is calculated automatically.</p>
+                    <p className="text-xs text-gray-500 mt-1">VAT is added at the rate on tax code 1 (Admin &gt; Settings &gt; Tax Codes).</p>
                   </div>
                 )}
 
