@@ -1,168 +1,18 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, type ReactNode } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useAuthContext } from "@/lib/AuthContext";
-import {
-  Home,
-  FileText,
-  DollarSign,
-  BarChart,
-  Settings,
-  CreditCard,
-  ShoppingCart,
-  Layers,
-  ClipboardList,
-  Search,
-  Users,
-  ChevronDown,
-  Receipt,
-  UserCog,
-  Briefcase,
-  ArrowDownLeft,
-  Wrench,
-  Banknote,
-  Lock,
-  MessageSquare,
-  Package,
-  ArrowRight,
-  Upload,
-  PanelLeftClose,
-  PanelLeftOpen,
-  X,
-  Key,
-  Repeat,
-  BookOpen,
-} from "lucide-react";
-
-// ================== MENU CONFIG ==================
-const menuConfig = [
-  { type: "link", name: "Dashboard", href: "/dashboard", icon: Home },
-
-  {
-    type: "dropdown",
-    name: "Admin",
-    base: "/dashboard/admin",
-    icon: Briefcase,
-    children: [
-      {
-        type: "nested",
-        name: "Debtors",
-        base: "/dashboard/admin/debtors",
-        icon: Users,
-        children: [
-          { type: "link", name: "Maintenance", href: "/dashboard/admin/debtors/maintenance", icon: FileText },
-          { type: "link", name: "Transactions", href: "/dashboard/admin/debtors/transactions", icon: DollarSign },
-          { type: "link", name: "Enquiries", href: "/dashboard/admin/debtors/enquiries", icon: Search },
-          { type: "link", name: "Reports", href: "/dashboard/admin/debtors/reports", icon: BarChart },
-        ],
-      },
-      {
-        type: "nested",
-        name: "Creditors",
-        base: "/dashboard/admin/creditors",
-        icon: CreditCard,
-        children: [
-          { type: "link", name: "Maintenance", href: "/dashboard/admin/creditors/maintenance", icon: FileText },
-          { type: "link", name: "Transactions", href: "/dashboard/admin/creditors/transactions", icon: DollarSign },
-          { type: "link", name: "Enquiries", href: "/dashboard/admin/creditors/enquiries", icon: Search },
-          { type: "link", name: "Reports", href: "/dashboard/admin/creditors/reports", icon: BarChart },
-        ],
-      },
-      {
-        type: "nested",
-        name: "Stock Control",
-        base: "/dashboard/admin/stock-control",
-        icon: Layers,
-        children: [
-          { type: "link", name: "Maintenance", href: "/dashboard/admin/stock-control/maintenance", icon: FileText },
-          { type: "link", name: "Transactions", href: "/dashboard/admin/stock-control/transactions", icon: DollarSign },
-          { type: "link", name: "Enquiries", href: "/dashboard/admin/stock-control/enquiries", icon: Search },
-          { type: "link", name: "Reports", href: "/dashboard/admin/stock-control/reports", icon: BarChart },
-        ],
-      },
-      {
-        type: "nested",
-        name: "Cash Book",
-        base: "/dashboard/admin/cash-book",
-        icon: Receipt,
-        children: [
-          { type: "link", name: "Maintenance", href: "/dashboard/admin/cash-book/maintenance", icon: FileText },
-          { type: "link", name: "Transactions", href: "/dashboard/admin/cash-book/transactions", icon: DollarSign },
-          { type: "link", name: "Enquiries", href: "/dashboard/admin/cash-book/enquiries", icon: Search },
-          { type: "link", name: "Reports", href: "/dashboard/admin/cash-book/reports", icon: BarChart },
-        ],
-      },
-      {
-        type: "nested",
-        name: "General Ledger",
-        base: "/dashboard/admin/general-ledger",
-        icon: BookOpen,
-        addon: "general_ledger",
-        children: [
-          { type: "link", name: "Maintenance", href: "/dashboard/admin/general-ledger/maintenance", icon: FileText },
-          { type: "link", name: "Transactions", href: "/dashboard/admin/general-ledger/transactions", icon: DollarSign },
-          { type: "link", name: "Enquiries", href: "/dashboard/admin/general-ledger/enquiries", icon: Search },
-          { type: "link", name: "Reports", href: "/dashboard/admin/general-ledger/reports", icon: BarChart },
-        ],
-      },
-      {
-        type: "nested",
-        name: "Purchase Orders",
-        base: "/dashboard/admin/purchase-orders",
-        icon: Receipt,
-        children: [
-          { type: "link", name: "Maintenance", href: "/dashboard/admin/purchase-orders/maintenance", icon: FileText },
-          { type: "link", name: "Transactions", href: "/dashboard/admin/purchase-orders/transactions", icon: DollarSign },
-          { type: "link", name: "Enquiries", href: "/dashboard/admin/purchase-orders/enquiries", icon: Search },
-          { type: "link", name: "Reports", href: "/dashboard/admin/purchase-orders/reports", icon: BarChart },
-        ],
-      },
-      { type: "link", name: "Settings", href: "/dashboard/admin/settings", icon: UserCog },
-      { type: "link", name: "Stockfinder Orders", href: "/dashboard/admin/stockfinder/orders", icon: Package, addon: "stockfinder" },
-      { type: "link", name: "API Keys", href: "/dashboard/admin/api-keys", icon: Key },
-      { type: "link", name: "Import Data", href: "/dashboard/admin/import", icon: Upload },
-      { type: "link", name: "Inter-Branch Transfers", href: "/dashboard/admin/ibt", icon: ArrowRight },
-      { type: "link", name: "Inter-Branch Items", href: "/dashboard/admin/ibi", icon: Package },
-      { type: "link", name: "Stock Consolidation", href: "/dashboard/admin/stock-consolidation", icon: Layers, feature: "stock_consolidation" },
-    ],
-  },
-
-  {
-    type: "dropdown",
-    name: "POS",
-    base: "/dashboard/pos",
-    icon: ShoppingCart,
-    children: [
-      { type: "link", name: "Invoices", href: "/dashboard/pos/invoices", icon: FileText },
-      { type: "link", name: "Receipts", href: "/dashboard/pos/receipts", icon: Receipt },
-      { type: "link", name: "Cash Sales", href: "/dashboard/pos/cash-sales", icon: ShoppingCart },
-      { type: "link", name: "Cash Return", href: "/dashboard/pos/cash-return", icon: ArrowDownLeft },
-      { type: "link", name: "Credit Note", href: "/dashboard/pos/credit-note", icon: CreditCard },
-      { type: "link", name: "Cash Control", href: "/dashboard/pos/cash-control", icon: Lock },
-      { type: "link", name: "Payout", href: "/dashboard/pos/payout", icon: DollarSign },
-      { type: "link", name: "Job Costing", href: "/dashboard/pos/job-costing", icon: Layers },
-      { type: "link", name: "Quotes", href: "/dashboard/pos/quotes", icon: ClipboardList },
-      { type: "link", name: "Laybyes", href: "/dashboard/pos/laybyes", icon: Banknote },
-      { type: "link", name: "Repair Controls", href: "/dashboard/pos/repair-controls", icon: Wrench },
-      { type: "link", name: "Cheque Cashing", href: "/dashboard/pos/cheque-cashing", icon: CreditCard },
-      { type: "link", name: "Transaction Query", href: "/dashboard/pos/transaction-query", icon: Search },
-      { type: "link", name: "Reports", href: "/dashboard/pos/reports", icon: BarChart },
-      { type: "link", name: "Settings", href: "/dashboard/pos/settings", icon: Settings },
-    ],
-  },
-
-  { type: "link", name: "Gas", href: "/dashboard/gas", icon: Repeat, addon: "gas" },
-
-  { type: "link", name: "Messaging", href: "/dashboard/messaging", icon: MessageSquare },
-  { type: "link", name: "Expenses", href: "/dashboard/expenses", icon: DollarSign },
-  { type: "link", name: "Reports", href: "/dashboard/reports", icon: BarChart },
-];
+import { ChevronDown, PanelLeftClose, PanelLeftOpen, UserCog, X } from "lucide-react";
+import { useBranding } from "@/lib/branding";
+import BrandMark from "@/components/BrandMark";
+import { menuConfig, isNavPathHidden, navPath, type NavItem } from "@/lib/navigation";
 
 export default function Sidebar({ isMobileOpen = false, onMobileClose }: { isMobileOpen?: boolean; onMobileClose?: () => void }) {
   const pathname = usePathname();
   const { hasAddon, stockConsolidationEnabled } = useAuthContext();
+  const { brandName, hiddenNavItems } = useBranding();
   const [openDropdowns, setOpenDropdowns] = useState<{ [key: string]: boolean }>({});
   const [mounted, setMounted] = useState(false);
   const [collapsed, setCollapsed] = useState(false);
@@ -180,16 +30,16 @@ export default function Sidebar({ isMobileOpen = false, onMobileClose }: { isMob
     setOpenDropdowns((prev) => ({ ...prev, [name]: !prev[name] }));
   };
 
-  const hasAccess = (menu: any) => {
+  const hasAccess = (menu: NavItem) => {
     if (menu.addon && !hasAddon(menu.addon)) return false;
-    if (menu.feature === "stock_consolidation" && !stockConsolidationEnabled) return false;
+    if (menu.type === "link" && menu.feature === "stock_consolidation" && !stockConsolidationEnabled) return false;
+    if (isNavPathHidden(navPath(menu), hiddenNavItems)) return false;
     return true;
   };
 
   // ================== RENDER MENU ==================
-  const renderMenu = (menu: any, depth = 0) => {
+  const renderMenu = (menu: NavItem, depth = 0): ReactNode => {
     if (!hasAccess(menu)) return null;
-    const filteredChildren = menu.children?.filter(hasAccess);
 
     if (menu.type === "link") {
       return (
@@ -226,7 +76,8 @@ export default function Sidebar({ isMobileOpen = false, onMobileClose }: { isMob
     }
 
     if (menu.type === "dropdown" || menu.type === "nested") {
-      if (!filteredChildren?.length) return null;
+      const filteredChildren = menu.children.filter(hasAccess);
+      if (!filteredChildren.length) return null;
       const isActive = pathname.startsWith(menu.base);
       const isOpen = openDropdowns[menu.name];
 
@@ -272,7 +123,7 @@ export default function Sidebar({ isMobileOpen = false, onMobileClose }: { isMob
             >
               {/* Subtle left border for nested groups */}
               <div className="ml-5 pl-3 border-l border-gray-100 flex flex-col gap-0.5">
-                {filteredChildren.map((child: any) => renderMenu(child, depth + 1))}
+                {filteredChildren.map((child) => renderMenu(child, depth + 1))}
               </div>
             </div>
           )}
@@ -323,12 +174,10 @@ export default function Sidebar({ isMobileOpen = false, onMobileClose }: { isMob
 
         {/* Logo */}
         <div className={`flex items-center h-16 border-b border-gray-100 shrink-0 transition-all duration-300 ${collapsed ? "justify-center px-0" : "px-5 gap-3"}`}>
-          <Link href="/" className="flex items-center gap-2.5 min-w-0">
-            <div className="w-8 h-8 bg-gradient-to-br from-blue-500 to-blue-700 rounded-lg flex items-center justify-center text-white font-bold text-sm shrink-0 shadow-sm">
-              BO
-            </div>
+          <Link href="/dashboard" className="flex items-center gap-2.5 min-w-0" title={brandName}>
+            <BrandMark size="md" />
             {!collapsed && (
-              <span className="text-base font-bold text-gray-900 tracking-tight truncate">BlueOlive</span>
+              <span className="text-base font-bold text-gray-900 tracking-tight truncate">{brandName}</span>
             )}
           </Link>
         </div>

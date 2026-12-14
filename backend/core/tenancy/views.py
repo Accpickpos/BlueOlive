@@ -10,6 +10,7 @@ from rest_framework.decorators import action, api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.throttling import UserRateThrottle
+from tenancy.branding import logo_version
 from tenancy.permissions import CanCreateTenant, IsAdmin
 from tenancy.permissions import IsAdminUser as IsPlatformAdmin
 from tenancy.permissions import IsTenantMember
@@ -497,6 +498,8 @@ def get_accessible_shops(request):
                 "is_current": shop.id == current_shop_id,
                 "enabled_addons": enabled_addons,
                 "enable_stock_consolidation": enable_stock_consolidation,
+                "has_logo": bool(shop.logo),
+                "logo_version": logo_version(shop),
             }
             for shop in shops
         ]
