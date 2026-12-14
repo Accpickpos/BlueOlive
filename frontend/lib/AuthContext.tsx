@@ -12,6 +12,9 @@ export interface Shop {
   is_current: boolean;
   enabled_addons: string[];
   enable_stock_consolidation: boolean;
+  // Branding: the logo is fetched from /api/v1/tenants/shops/<id>/logo/?v=<logo_version>
+  has_logo?: boolean;
+  logo_version?: string | null;
 }
 
 export interface User {

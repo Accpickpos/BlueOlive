@@ -1,5 +1,5 @@
 "use client";
-import { User, LogOut, Home, Shield, Menu } from "lucide-react";
+import { User, LogOut, Shield, Menu } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useEffect } from "react";
@@ -7,10 +7,14 @@ import { logout } from "@/lib/api";
 import { useAuthContext } from "@/lib/AuthContext";
 import ShopSelector from "@/components/ShopSelector";
 import NotificationBell from "@/components/NotificationBell";
+import ThemeToggle from "@/components/ThemeToggle";
+import BrandMark from "@/components/BrandMark";
+import { useBranding } from "@/lib/branding";
 
 export default function Navbar({ onMenuClick }: { onMenuClick?: () => void }) {
   const router = useRouter();
   const { user, isAdmin, isLoading, refetch } = useAuthContext();
+  const { brandName } = useBranding();
   const [isLoggedIn, setIsLoggedIn] = useState(false);
 
   useEffect(() => {
@@ -41,7 +45,7 @@ export default function Navbar({ onMenuClick }: { onMenuClick?: () => void }) {
   };
 
   return (
-    <header className="h-16 bg-white border-b flex items-center justify-between px-4 md:px-6 shadow-sm">
+    <header className="h-16 bg-white border-b border-gray-200 flex items-center justify-between px-4 md:px-6 shadow-sm">
       <div className="flex items-center gap-2 md:gap-4">
         {/* Mobile menu button */}
         <button
@@ -51,12 +55,13 @@ export default function Navbar({ onMenuClick }: { onMenuClick?: () => void }) {
         >
           <Menu className="h-5 w-5" />
         </button>
-        <Link href="/" className="flex items-center gap-2 text-indigo-600 hover:text-indigo-800">
-          <Home className="h-5 w-5" />
-          <span className="font-semibold">BlueOlive</span>
+        {/* The sidebar already shows the brand on desktop; this covers mobile. */}
+        <Link href={isLoggedIn ? "/dashboard" : "/"} className="flex items-center gap-2 min-w-0 md:hidden">
+          <BrandMark size="sm" />
+          <span className="font-semibold text-gray-900 truncate max-w-[10rem]">{brandName}</span>
         </Link>
         {isLoggedIn && (
-          <nav className="hidden md:flex gap-4 ml-8">
+          <nav className="hidden md:flex gap-4">
             <Link href="/dashboard" className="text-gray-700 hover:text-indigo-600 text-sm">
               Dashboard
             </Link>
@@ -83,6 +88,8 @@ export default function Navbar({ onMenuClick }: { onMenuClick?: () => void }) {
             
             {/* Notification Bell */}
             <NotificationBell />
+
+            <ThemeToggle />
             
             <span className="hidden md:inline text-sm text-gray-600">{user && user.username}</span>
             <button

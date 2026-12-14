@@ -1,7 +1,7 @@
 // app/dashboard/admin/settings/page.tsx
 "use client";
 import { useState, useEffect } from "react";
-import { Settings, Plus, Trash2, Edit2, Loader, Zap, Upload, Download, Check, Clock, FileBarChart, ShieldCheck, Receipt, ArrowRight } from "lucide-react";
+import { Settings, Plus, Trash2, Edit2, Loader, Zap, Upload, Download, Check, Clock, FileBarChart, ShieldCheck, Receipt, ArrowRight, Palette } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { api, getApiErrorMessage } from "@/lib/api";
 import type { JsonObject } from "@/lib/types/json";
@@ -636,6 +636,9 @@ export default function AdminSettingsPage() {
       <div className="flex items-center gap-2">
         <Settings className="h-6 w-6" />
         <h1 className="text-2xl font-bold">Admin Settings</h1>
+        <Link href="/dashboard/admin/settings/branding" className="ml-auto inline-flex items-center gap-1.5 px-3 py-1.5 text-sm rounded-lg border border-gray-300 text-gray-700 hover:bg-gray-50">
+          <Palette className="h-4 w-4" /> Branding
+        </Link>
       </div>
 
       <div className="flex gap-2 border-b overflow-x-auto">

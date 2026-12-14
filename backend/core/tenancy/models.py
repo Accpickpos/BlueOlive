@@ -417,6 +417,25 @@ class Tenant(models.Model):
         help_text="Allow inter-branch stock transfers (Stock Consolidation) for this tenant",
     )
 
+    # White-label branding (see tenancy.branding). The logo itself lives on
+    # each Shop; these are the tenant-wide UI preferences.
+    THEME_CHOICES = [
+        ("light", "Light"),
+        ("dark", "Dark"),
+        ("system", "Follow device setting"),
+    ]
+    default_theme = models.CharField(
+        max_length=10,
+        choices=THEME_CHOICES,
+        default="light",
+        help_text="Theme new devices start with; each user can still switch",
+    )
+    hidden_nav_items = models.JSONField(
+        default=list,
+        blank=True,
+        help_text="Sidebar paths (e.g. /dashboard/gas) hidden for this tenant",
+    )
+
     class Meta:
         verbose_name = "Tenant"
 
@@ -452,6 +471,16 @@ class Tenant(models.Model):
         return self.name
 
 
+def shop_logo_upload_to(instance, filename):
+    """Keep each tenant's logos in its own folder, under an unguessable name."""
+    import uuid
+
+    return (
+        f"shop_logos/tenant_{instance.tenant_id}/"
+        f"shop_{instance.pk or 'new'}_{uuid.uuid4().hex}.png"
+    )
+
+
 class Shop(models.Model):
     """
     Represents a shop under a tenant.
@@ -483,7 +512,7 @@ class Shop(models.Model):
         blank=True, null=True, help_text="Shop email address for documents"
     )
     logo = models.ImageField(
-        upload_to="shop_logos/",
+        upload_to=shop_logo_upload_to,
         blank=True,
         null=True,
         help_text="Shop logo for invoices and PDFs",

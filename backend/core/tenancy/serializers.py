@@ -278,7 +278,9 @@ class ShopSerializer(serializers.ModelSerializer):
             "setup_status",
             "created_at",
         ]
-        read_only_fields = ["id", "schema_name", "setup_status", "created_at"]
+        # logo is uploaded through tenancy.branding.shop_logo, which validates
+        # and re-encodes it; it is not writable here.
+        read_only_fields = ["id", "schema_name", "setup_status", "created_at", "logo"]
 
     def create(self, validated_data):
         """

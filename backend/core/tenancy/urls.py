@@ -2,6 +2,7 @@
 from django.urls import include, path
 from rest_framework.routers import DefaultRouter
 
+from .branding import shop_logo, tenant_branding
 from .views import (
     ShopConfigurationViewSet,
     ShopViewSet,
@@ -38,6 +39,8 @@ subscription_router.register(
 urlpatterns = [
     # Specific paths MUST come BEFORE the router to avoid being caught as pk
     path("current_tenant/", current_tenant, name="current-tenant"),
+    path("branding/", tenant_branding, name="tenant-branding"),
+    path("shops/<int:shop_id>/logo/", shop_logo, name="shop-logo"),
     path("tenant_shops/", tenant_shops, name="tenant-shops"),
     path("all_shops/", all_shops, name="all-shops"),
     # Shop switching endpoints
