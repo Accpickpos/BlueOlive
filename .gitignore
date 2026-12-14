@@ -69,3 +69,7 @@ coverage/
 CLAUDE.md
 TODO.md
 .gstack/
+
+# Production secrets and local backups
+deploy/.env.prod
+backend/core/backups/

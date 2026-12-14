@@ -34,7 +34,10 @@ def statement_amount_expression():
     from django.db.models.functions import Abs
 
     return Case(
-        When(transaction_type__in=STATEMENT_CREDIT_TYPES, then=Value(-1) * Abs("total_amount")),
+        When(
+            transaction_type__in=STATEMENT_CREDIT_TYPES,
+            then=Value(-1) * Abs("total_amount"),
+        ),
         When(transaction_type__in=STATEMENT_DEBIT_TYPES, then=Abs("total_amount")),
         default=F("total_amount"),
         output_field=DecimalField(max_digits=14, decimal_places=2),
@@ -758,9 +761,17 @@ class DebtorService:
         type_labels.update({"PY": "Payment", "DM": "Debit Memo", "CM": "Credit Memo"})
         currency = escape(getattr(tenant, "currency_symbol", "") or "R")
         plain = layout == "standard"
-        cell = "padding:4px 6px;border-bottom:1px solid #d1d5db" if plain else "padding:6px 8px;border-bottom:1px solid #e5e7eb"
+        cell = (
+            "padding:4px 6px;border-bottom:1px solid #d1d5db"
+            if plain
+            else "padding:6px 8px;border-bottom:1px solid #e5e7eb"
+        )
         num_cell = cell + ";text-align:right"
-        head = "padding:4px 6px;border-bottom:1px solid #111827" if plain else "padding:6px 8px;background:#f3f4f6"
+        head = (
+            "padding:4px 6px;border-bottom:1px solid #111827"
+            if plain
+            else "padding:6px 8px;background:#f3f4f6"
+        )
         open_item = output == "open_item"
         printed_date = statement_date or statement["end_date"]
 
@@ -780,7 +791,11 @@ class DebtorService:
             for line in (getattr(tenant, "company_address", "") or "").splitlines()
             if line.strip()
         ]
-        for label, attr in (("Tel", "phone"), ("Email", "email"), ("VAT No", "vat_number")):
+        for label, attr in (
+            ("Tel", "phone"),
+            ("Email", "email"),
+            ("VAT No", "vat_number"),
+        ):
             value = getattr(tenant, attr, "") if tenant else ""
             if value:
                 company_lines.append(f"{label}: {escape(value)}")
@@ -824,7 +839,14 @@ class DebtorService:
             for item in items:
                 running += item["amount"]
                 rows.append(
-                    txn_row(item["date"], item["type"], item["number"], "", item["amount"], running)
+                    txn_row(
+                        item["date"],
+                        item["type"],
+                        item["number"],
+                        "",
+                        item["amount"],
+                        running,
+                    )
                 )
             if not items:
                 running = Decimal(statement["closing_balance"] or 0)
@@ -888,10 +910,14 @@ class DebtorService:
         company_block = "<br>".join(company_lines)
         debtor_block = "<br>".join(debtor_lines)
         body_rows = "".join(rows)
-        total_style = "padding:8px;text-align:right;font-weight:bold;border-top:2px solid #111827"
+        total_style = (
+            "padding:8px;text-align:right;font-weight:bold;border-top:2px solid #111827"
+        )
         muted = "#111827" if plain else "#4b5563"
         if open_item:
-            balances_block = f"<div>Amount due: <strong>{money(amount_due)}</strong></div>"
+            balances_block = (
+                f"<div>Amount due: <strong>{money(amount_due)}</strong></div>"
+            )
             period_line = ""
         else:
             balances_block = (
@@ -972,14 +998,20 @@ class DebtorService:
 
         if fragment:
             return body
-        return DebtorService.wrap_statement_html(body, title=f"Statement {debtor.dno}", layout=layout)
+        return DebtorService.wrap_statement_html(
+            body, title=f"Statement {debtor.dno}", layout=layout
+        )
 
     @staticmethod
     def wrap_statement_html(body, title="Statements", layout="pdf"):
         """Wrap one or more statement fragments in a printable HTML page."""
         from django.utils.html import escape
 
-        font = "'Courier New',Courier,monospace" if layout == "standard" else "Arial,Helvetica,sans-serif"
+        font = (
+            "'Courier New',Courier,monospace"
+            if layout == "standard"
+            else "Arial,Helvetica,sans-serif"
+        )
         return f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>{escape(title)}</title>
 <style>@media print {{ .statement-page {{ page-break-after: always; }} .statement-page:last-child {{ page-break-after: auto; }} }}</style>

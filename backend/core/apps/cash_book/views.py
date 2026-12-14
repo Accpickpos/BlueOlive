@@ -126,6 +126,7 @@ class ExpenseCategoryViewSet(
         "create": "MAINTENANCE",
         "update": "MAINTENANCE",
         "partial_update": "MAINTENANCE",
+        "month_summary": "ENQUIRY",
     }
     queryset = ExpenseCategory.objects.all()
     serializer_class = ExpenseCategorySerializer
@@ -138,6 +139,87 @@ class ExpenseCategoryViewSet(
     search_fields = ["name", "number"]
     ordering_fields = ["number", "name"]
     ordering = ["number"]
+
+    @action(detail=False, methods=["get"], url_path="month-summary")
+    def month_summary(self, request):
+        """
+        Expenses for one calendar month (default: the current month), grouped
+        by expense category, excluding VAT. Combines both places an expense
+        is recorded: cash book Other Expenses and creditor expense postings
+        (ExpenseCategoryTransaction — invoices, less expense returns).
+        Used by the main dashboard's "Expenses This Month" card and pie chart.
+        """
+        from apps.creditors.models import ExpenseCategoryTransaction
+
+        today = timezone.localdate()
+        try:
+            year = int(request.query_params.get("year", today.year))
+            month = int(request.query_params.get("month", today.month))
+            if not 1 <= month <= 12:
+                raise ValueError
+        except (TypeError, ValueError):
+            return Response(
+                {"error": "year and month must be valid integers (month 1-12)"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        totals = {}
+
+        def add(rows, value_key):
+            for row in rows:
+                key = row["expense_category_id"]
+                entry = totals.setdefault(
+                    key,
+                    {
+                        "category_id": key,
+                        "category_number": row["expense_category__number"],
+                        "category": row["expense_category__name"],
+                        "value": Decimal("0"),
+                    },
+                )
+                entry["value"] += row[value_key] or Decimal("0")
+
+        add(
+            OtherExpense.objects.filter(
+                transaction__transaction_date__year=year,
+                transaction__transaction_date__month=month,
+            )
+            .order_by()
+            .values(
+                "expense_category_id",
+                "expense_category__number",
+                "expense_category__name",
+            )
+            .annotate(total=Sum("transaction__value_excl_vat")),
+            "total",
+        )
+        add(
+            ExpenseCategoryTransaction.objects.filter(
+                transaction_date__year=year, transaction_date__month=month
+            )
+            .order_by()
+            .values(
+                "expense_category_id",
+                "expense_category__number",
+                "expense_category__name",
+            )
+            .annotate(total=Sum("amount_exclusive")),
+            "total",
+        )
+
+        categories = sorted(
+            (c for c in totals.values() if c["value"] != 0),
+            key=lambda c: c["value"],
+            reverse=True,
+        )
+        return Response(
+            {
+                "year": year,
+                "month": month,
+                "total": sum((c["value"] for c in categories), Decimal("0")),
+                "categories": categories,
+            }
+        )
 
 
 class CashBookTransactionViewSet(

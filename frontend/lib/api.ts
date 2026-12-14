@@ -189,16 +189,18 @@ api.interceptors.request.use(async (config) => {
   // Cookies are sent automatically with withCredentials: true
   // No need for Authorization header - httpOnly cookie handles authentication
   
-  // Add tenant header if available
+  // Add tenant header if available. A caller-set header wins: offline-mode
+  // sync replays each queued sale against the tenant/shop it was rung up
+  // in, which may not be the one currently selected.
   const tenant = typeof window !== 'undefined' ? localStorage.getItem('tenant') : null;
-  if (tenant) {
+  if (tenant && !config.headers['X-Tenant']) {
     config.headers['X-Tenant'] = tenant;
   }
   // Note: Removed hardcoded 'dev' fallback - let backend return 404 if no tenant
-  
+
   // Add shop ID header if available
   const shopId = typeof window !== 'undefined' ? localStorage.getItem('currentShopId') : null;
-  if (shopId) {
+  if (shopId && !config.headers['X-Shop-ID']) {
     config.headers['X-Shop-ID'] = shopId;
   }
   

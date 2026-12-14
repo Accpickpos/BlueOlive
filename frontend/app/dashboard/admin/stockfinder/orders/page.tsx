@@ -72,7 +72,7 @@ export default function StockfinderOrdersPage() {
     setSuccess(null);
     try {
       const response = await api.post(`/api/v1/stockfinder/orders/${orderId}/create_job_card/`);
-      setSuccess(`JobCard created: ${response.data.job_card_reference}`);
+      setSuccess(`Job card created: ${response.data.job_card_number}`);
       loadOrders();
     } catch (err: unknown) {
       setError(getApiErrorMessage(err, 'Failed to create JobCard'));

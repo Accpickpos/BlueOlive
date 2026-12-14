@@ -24,11 +24,31 @@ from tenancy.tenant_context import get_current_tenant, set_current_tenant
 logger = logging.getLogger(__name__)
 
 
+def _start_shop_session(request, user):
+    """
+    On login, put the user's own default shop in the session, replacing any
+    shop a previous user left in this browser's session. Non-admin users only
+    ever get one of their assigned shops; tenant admins start in head office.
+    """
+    session = getattr(request, "session", None)
+    if session is None:
+        return
+    session.pop("current_shop_id", None)
+    session.pop("current_shop_schema", None)
+    try:
+        shop = user.get_active_shops().order_by("-is_head_office", "id").first()
+    except Exception as e:
+        logger.warning(f"Could not resolve default shop for user {user.id}: {e}")
+        return
+    if shop is not None:
+        session["current_shop_id"] = shop.id
+        session["current_shop_schema"] = shop.schema_name
+
+
 class LoginThrottle(AnonRateThrottle):
     """Rate limit login attempts to 5 per minute per IP"""
 
-    scope = "login"
-    rate = "5/min"
+    scope = "login"  # rate from DEFAULT_THROTTLE_RATES["login"] (5/minute)
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -189,6 +209,8 @@ class TenantTokenView(APIView):
                 samesite=samesite,
                 path="/",
             )
+
+            _start_shop_session(request, user)
 
             # Log successful login
             LoginAuditLog.log_login(request, user)
@@ -806,6 +828,43 @@ class ShopUserViewSet(viewsets.ModelViewSet):
         # Query from tenant database
         return ShopUser.objects.using(tenant.db_alias).filter(tenant_id=tenant.id)
 
+    @staticmethod
+    def _check_assignable(actor, validated_data):
+        """
+        Enforce what `actor` may grant when creating OR updating a user:
+
+        - role: MANAGERs cannot grant ADMIN/ACCOUNTANT (business-owner-level,
+          cross-shop roles stay an ADMIN-only decision); everyone below
+          MANAGER can only grant CASHIER.
+        - shop_ids: every shop granted must be one the actor can access
+          themselves (tenant ADMIN -> any shop in their tenant; others -> their
+          own assigned shops). Otherwise a user could create/edit an account
+          with access to shops they were never assigned to and log in as it.
+
+        Only fields actually present in the payload are checked, so a PATCH
+        that doesn't touch role/shop_ids isn't affected.
+        """
+        from rest_framework.exceptions import PermissionDenied
+
+        if getattr(actor, "is_superuser", False):
+            return
+
+        actor_role = getattr(actor, "role", None)
+        role = validated_data.get("role")
+        if role:
+            if actor_role == "MANAGER" and role in ("ADMIN", "ACCOUNTANT"):
+                raise PermissionDenied(
+                    "MANAGER users cannot assign the ADMIN or ACCOUNTANT role."
+                )
+            if actor_role not in ("ADMIN", "MANAGER") and role != "CASHIER":
+                raise PermissionDenied("Regular users can only assign the CASHIER role.")
+
+        for shop_id in validated_data.get("shop_ids") or []:
+            if not actor.can_access_shop(shop_id):
+                raise PermissionDenied(
+                    "You can only assign shops you have access to yourself."
+                )
+
     def perform_create(self, serializer):
         """
         Create a new user. Sets created_by to current user.
@@ -817,34 +876,9 @@ class ShopUserViewSet(viewsets.ModelViewSet):
         # Get the role from the validated data (if provided)
         role = serializer.validated_data.get("role")
 
-        # If role is already provided in request, validate it
+        self._check_assignable(creator, serializer.validated_data)
+
         if role:
-            # Check if creator has permission to assign this role
-            creator_role = getattr(creator, "role", None)
-            creator_is_superuser = getattr(creator, "is_superuser", False)
-
-            # MANAGERs cannot create ADMIN or ACCOUNTANT users (cross-shop/
-            # business-owner-level roles stay an ADMIN-only decision)
-            if (
-                role in ("ADMIN", "ACCOUNTANT")
-                and creator_role == "MANAGER"
-                and not creator_is_superuser
-            ):
-                from rest_framework.exceptions import PermissionDenied
-
-                raise PermissionDenied(
-                    "MANAGER users cannot create ADMIN or ACCOUNTANT users."
-                )
-
-            # Non-admin/non-manager users can only create CASHIER users
-            if creator_role not in ("ADMIN", "MANAGER") and not creator_is_superuser:
-                if role != "CASHIER":
-                    from rest_framework.exceptions import PermissionDenied
-
-                    raise PermissionDenied(
-                        "Regular users can only create CASHIER users."
-                    )
-
             serializer.save(created_by=creator)
         # If no role specified, non-admin creators create CASHIER users
         elif getattr(creator, "role", None) not in ("ADMIN", "MANAGER") and not getattr(
@@ -867,6 +901,10 @@ class ShopUserViewSet(viewsets.ModelViewSet):
             from rest_framework.exceptions import PermissionDenied
 
             raise PermissionDenied("You can only edit users you created.")
+
+        # Same role/shop rules as create - otherwise a MANAGER could create a
+        # CASHIER and then PATCH it to ADMIN.
+        self._check_assignable(current_user, serializer.validated_data)
 
         serializer.save()
 
@@ -1165,6 +1203,7 @@ class UnifiedLoginView(APIView):
                 path="/",
             )
 
+            _start_shop_session(request, user)
             LoginAuditLog.log_login(request, user)
 
             return response

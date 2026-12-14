@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 import ProtectedRoute from "@/components/ProtectedRoute";
-import {
+import {
   XAxis,
   YAxis,
   Tooltip,
@@ -38,7 +38,16 @@ interface DashboardData {
   revenueData: Array<{ month: string; revenue: number }>;
   totalRevenue: number;
   pendingInvoices: number;
+  expenseData: Array<{ category: string; value: number }>;
+  totalExpenses: number;
 }
+
+interface ExpenseMonthSummary {
+  total: number | string;
+  categories: Array<{ category: string; value: number | string }>;
+}
+
+const REFRESH_INTERVAL_MS = 60_000;
 
 const COLORS = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444"];
 
@@ -55,21 +64,34 @@ function DashboardContent() {
     revenueData: [],
     totalRevenue: 0,
     pendingInvoices: 0,
+    expenseData: [],
+    totalExpenses: 0,
   });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchDashboardData();
-  }, []);
-
-  const fetchDashboardData = async () => {
+  const fetchDashboardData = async (silent = false) => {
     try {
-      setLoading(true);
-      setError(null);
+      if (!silent) setLoading(true);
 
       let invoices: Invoice[] = [];
       let cashSales: CashSale[] = [];
+      let expenseData: DashboardData["expenseData"] = [];
+      let totalExpenses = 0;
+
+      // Fetch this month's expenses (cash book + creditor expense postings)
+      try {
+        const expenseResponse = await api.get<ExpenseMonthSummary>(
+          "/api/cash-book/expense-categories/month-summary/"
+        );
+        totalExpenses = toNumber(expenseResponse.data.total);
+        expenseData = (expenseResponse.data.categories || []).map((c) => ({
+          category: c.category,
+          value: toNumber(c.value),
+        }));
+      } catch (expenseError: unknown) {
+        console.warn("Failed to fetch expense summary:", (expenseError as MaybeAxiosError).response?.status);
+      }
 
       // Test API connectivity
       try {
@@ -95,8 +117,8 @@ function DashboardContent() {
           const debtorsData =
             debtorsResponse.data.results || debtorsResponse.data || [];
           invoices = Array.isArray(debtorsData) ? debtorsData : [];
-        } catch (altError: any) {
-          console.warn("Fallback debtors endpoint failed:", altError.response?.status);
+        } catch (altError: unknown) {
+          console.warn("Fallback debtors endpoint failed:", (altError as MaybeAxiosError).response?.status);
         }
       }
 
@@ -116,8 +138,8 @@ function DashboardContent() {
           });
           const posData = posResponse.data.results || posResponse.data || [];
           cashSales = Array.isArray(posData) ? posData : [];
-        } catch (altError: any) {
-          console.warn("Fallback POS endpoint failed:", altError.response?.status);
+        } catch (altError: unknown) {
+          console.warn("Fallback POS endpoint failed:", (altError as MaybeAxiosError).response?.status);
         }
       }
 
@@ -146,12 +168,15 @@ function DashboardContent() {
         .map(([month, revenue]) => ({ month, revenue }))
         .slice(-6);
 
+      setError(null);
       setData({
         invoices: invoices.slice(0, 10),
         cashSales,
         revenueData: revenueData.length > 0 ? revenueData : [],
         totalRevenue,
         pendingInvoices,
+        expenseData,
+        totalExpenses,
       });
     } catch (err: unknown) {
       console.error("Error fetching dashboard data:", err);
@@ -162,6 +187,15 @@ function DashboardContent() {
       setLoading(false);
     }
   };
+
+  useEffect(() => {
+    // Initial load: `loading` already starts true, so no spinner toggle needed.
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- silent load only sets state after awaits
+    fetchDashboardData(true);
+    // Keep the figures live: refresh quietly in the background.
+    const timer = setInterval(() => fetchDashboardData(true), REFRESH_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, []);
 
   if (loading) {
     return (
@@ -187,7 +221,7 @@ function DashboardContent() {
           <div className="text-center text-red-600">
             <p>{error}</p>
             <button
-              onClick={fetchDashboardData}
+              onClick={() => fetchDashboardData()}
               className="mt-4 px-4 py-2 bg-blue-500 text-white rounded hover:bg-blue-600"
             >
               Retry
@@ -198,18 +232,10 @@ function DashboardContent() {
     );
   }
 
-  const expenseData = [
-    { category: "Salaries", value: 3000 },
-    { category: "Rent", value: 1200 },
-    { category: "Utilities", value: 800 },
-    { category: "Supplies", value: 500 },
-  ];
-
-  // ✅ FIX: toNumber() on expense values too for safety
-  const totalExpenses = expenseData.reduce(
-    (sum, item) => sum + toNumber(item.value),
-    0
-  );
+  const totalExpenses = data.totalExpenses;
+  // A pie can only show positive slices (a month where returns exceed
+  // invoices for a category nets negative).
+  const expenseData = data.expenseData.filter((e) => e.value > 0);
 
   return (
     <div className="grid grid-cols-3 gap-6">
@@ -235,8 +261,12 @@ function DashboardContent() {
       <Card>
         <CardContent className="p-6">
           <h2 className="text-lg font-semibold">Expenses This Month</h2>
-          <p className="text-2xl mt-2">R{totalExpenses.toLocaleString("en-ZA")}</p>
-          <p className="text-sm text-gray-500 mt-1">{expenseData.length} categories</p>
+          <p className="text-2xl mt-2">
+            R{totalExpenses.toLocaleString("en-ZA", { maximumFractionDigits: 2 })}
+          </p>
+          <p className="text-sm text-gray-500 mt-1">
+            {data.expenseData.length} {data.expenseData.length === 1 ? "category" : "categories"} (excl. VAT)
+          </p>
         </CardContent>
       </Card>
 
@@ -293,7 +323,7 @@ function DashboardContent() {
                 <Tooltip
                   formatter={(value: number | undefined) =>
                     value !== undefined
-                      ? `R${value.toLocaleString("en-ZA")}`
+                      ? `R${value.toLocaleString("en-ZA", { maximumFractionDigits: 2 })}`
                       : "N/A"
                   }
                 />

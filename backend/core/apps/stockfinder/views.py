@@ -41,6 +41,55 @@ class StockFinderConfigViewSet(viewsets.ModelViewSet):
     permission_classes = [IsAuthenticated]
     queryset = StockFinderConfig.objects.all()
 
+    def _connection_details(self, request, key=None):
+        data = {
+            "base_url": request.build_absolute_uri("/api/v1/stockfinder/external/"),
+            "auth_header": "Authorization: Bearer <connection key>",
+        }
+        if key:
+            data["connection_key"] = key
+        return data
+
+    @action(detail=True, methods=["post"], url_path="generate-key")
+    def generate_key(self, request, pk=None):
+        """
+        Create (or replace) the key Stockfinder uses to call this shop. It is
+        returned only here, once; generating again revokes the old key.
+        """
+        from .external_api import issue_connection_key
+
+        config = self.get_object()
+        shop = getattr(request, "shop", None)
+        if shop is None:
+            return Response(
+                {"error": "Open this page from inside a shop to generate its key."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        key = issue_connection_key(config, shop)
+        return Response(
+            {
+                **self._connection_details(request, key),
+                "config": StockFinderConfigSerializer(config).data,
+            }
+        )
+
+    @action(detail=True, methods=["post"], url_path="revoke-key")
+    def revoke_key(self, request, pk=None):
+        from .external_api import revoke_connection_key
+
+        config = self.get_object()
+        revoke_connection_key(config)
+        return Response(StockFinderConfigSerializer(config).data)
+
+    @action(detail=False, methods=["get"], url_path="connection-info")
+    def connection_info(self, request):
+        """Base URL to give Stockfinder, plus price fields a shop may expose."""
+        from .external_api import CUSTOM_PRICE_FIELDS
+
+        return Response(
+            {**self._connection_details(request), "price_fields": CUSTOM_PRICE_FIELDS}
+        )
+
 
 class StockFinderWebhookView(APIView):
     """
@@ -202,7 +251,7 @@ class StockFinderOrderViewSet(viewsets.ModelViewSet):
                     {
                         "status": "success",
                         "job_card_id": job_card.id,
-                        "job_card_reference": job_card.reference,
+                        "job_card_number": job_card.job_number,
                     }
                 )
             else:
@@ -304,7 +353,7 @@ class StockFinderPurchaseOrderViewSet(viewsets.ModelViewSet):
             return Response(
                 {
                     "error": "Local PO already exists",
-                    "po_id": sf_po.local_purchase_order.id,
+                    "po_id": sf_po.local_purchase_order_id,
                 }
             )
 
@@ -316,8 +365,8 @@ class StockFinderPurchaseOrderViewSet(viewsets.ModelViewSet):
                 return Response(
                     {
                         "status": "success",
-                        "po_id": local_po.id,
-                        "po_reference": local_po.reference,
+                        "po_id": local_po.order_number,
+                        "po_number": local_po.order_number,
                     }
                 )
             else:

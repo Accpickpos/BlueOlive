@@ -51,19 +51,24 @@ class CashBookVATService:
     Handles VAT rates, tax codes, and amount calculations
     """
 
-    VAT_RATE = Decimal("0.14")  # 14% VAT
-
-    TAX_CODE_MAP = {
-        1: {"rate": Decimal("0.14"), "description": "VAT Applicable (14%)"},
-        2: {"rate": Decimal("0.00"), "description": "Zero-rated (0%)"},
-        3: {"rate": Decimal("0.00"), "description": "Exempt (0%)"},
-        4: {"rate": Decimal("0.00"), "description": "Foreign Transaction"},
-    }
+    # Cash book spec TAX codes 2-4 (zero-rated, exempt, foreign) carry no VAT
+    # by definition. They still use the admin rate when the admin has set that
+    # code up; they only fall back to "no VAT" when it hasn't. Every other code,
+    # including the standard rate on code 1, must come from Admin > Settings >
+    # Tax Codes.
+    NON_VAT_SPEC_CODES = (2, 3, 4)
 
     @classmethod
     def get_vat_rate_for_code(cls, tax_code: int) -> Decimal:
-        """Get VAT rate for tax code"""
-        return cls.TAX_CODE_MAP.get(tax_code, {}).get("rate", Decimal("0.00"))
+        """VAT rate for a tax code as a fraction (0.15 for 15%), from admin."""
+        from apps.settings.tax import admin_rate_for_code, vat_fraction_for_code
+
+        if (
+            tax_code in cls.NON_VAT_SPEC_CODES
+            and admin_rate_for_code(tax_code) is None
+        ):
+            return Decimal("0")
+        return vat_fraction_for_code(tax_code)
 
     @classmethod
     def calculate_tax_amount(

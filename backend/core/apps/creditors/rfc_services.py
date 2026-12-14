@@ -116,7 +116,9 @@ def _record_rfc_credit(
         rfc_line = rfc_lines[int(item["rfc_line"])]
         qty = _d(item.get("quantity"), "quantity")
         _check_qty(rfc_line, qty)
-        unit_cost = _d(item.get("unit_cost", rfc_line.unit_cost), "unit_cost").quantize(TWO)
+        unit_cost = _d(item.get("unit_cost", rfc_line.unit_cost), "unit_cost").quantize(
+            TWO
+        )
         tax_code = TaxCode.objects.get(pk=item.get("tax_code") or rfc_line.tax_code_id)
 
         CreditorCreditNoteLineItem.objects.create(
@@ -179,7 +181,11 @@ def _record_rfc_replacement(*, creditor, replacement_date, document_number, line
         rfc_line.replacement_reference = document_number[:20]
         rfc_line.replacement_date = replacement_date
         rfc_line.save(
-            update_fields=["quantity_replaced", "replacement_reference", "replacement_date"]
+            update_fields=[
+                "quantity_replaced",
+                "replacement_reference",
+                "replacement_date",
+            ]
         )
         touched.add(rfc_line.rfc)
 
@@ -253,9 +259,15 @@ def rfc_status_report(*, stock_code=None, creditor_id=None):
     return {
         "rows": rows,
         "totals": {
-            "quantity_returned": sum((r["quantity_returned"] for r in rows), Decimal("0")),
-            "quantity_outstanding": sum((r["quantity_outstanding"] for r in rows), Decimal("0")),
-            "value_outstanding": sum((r["value_outstanding"] for r in rows), Decimal("0")),
+            "quantity_returned": sum(
+                (r["quantity_returned"] for r in rows), Decimal("0")
+            ),
+            "quantity_outstanding": sum(
+                (r["quantity_outstanding"] for r in rows), Decimal("0")
+            ),
+            "value_outstanding": sum(
+                (r["value_outstanding"] for r in rows), Decimal("0")
+            ),
         },
     }
 
@@ -314,12 +326,18 @@ def rfc_value_report(*, period="current", department_id=None):
         "generated_at": timezone.now(),
         "departments": departments,
         "totals": {
-            "quantity_returned": sum((g["quantity_returned"] for g in departments), Decimal("0")),
-            "value_returned": sum((g["value_returned"] for g in departments), Decimal("0")),
+            "quantity_returned": sum(
+                (g["quantity_returned"] for g in departments), Decimal("0")
+            ),
+            "value_returned": sum(
+                (g["value_returned"] for g in departments), Decimal("0")
+            ),
             "quantity_outstanding": sum(
                 (g["quantity_outstanding"] for g in departments), Decimal("0")
             ),
-            "value_outstanding": sum((g["value_outstanding"] for g in departments), Decimal("0")),
+            "value_outstanding": sum(
+                (g["value_outstanding"] for g in departments), Decimal("0")
+            ),
         },
     }
 

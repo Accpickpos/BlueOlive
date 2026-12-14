@@ -58,9 +58,16 @@ def ytd_report(report_date, include_zero=False, all_usernames=()):
     for username in sorted(by, key=lambda u: _order(u, names)):
         values = [by[username][m] for m in months]
         rows.append(
-            {"username": username, "salesman": _label(username, names), "months": values, "total": sum(values, ZERO)}
+            {
+                "username": username,
+                "salesman": _label(username, names),
+                "months": values,
+                "total": sum(values, ZERO),
+            }
         )
-    month_totals = [sum((r["months"][i] for r in rows), ZERO) for i in range(len(months))]
+    month_totals = [
+        sum((r["months"][i] for r in rows), ZERO) for i in range(len(months))
+    ]
     return {
         "start_date": date(report_date.year, 1, 1),
         "end_date": report_date,
@@ -75,7 +82,13 @@ def _sum(rows):
     value = sum((r["value"] for r in rows), ZERO)
     cost = sum((r["cost"] for r in rows), ZERO)
     gp, gp_pct = _gp(value, cost)
-    return {"qty": sum((r["qty"] for r in rows), ZERO), "value": value, "cost": cost, "gp": gp, "gp_pct": gp_pct}
+    return {
+        "qty": sum((r["qty"] for r in rows), ZERO),
+        "value": value,
+        "cost": cost,
+        "gp": gp,
+        "gp_pct": gp_pct,
+    }
 
 
 def detailed_report(
@@ -108,7 +121,9 @@ def detailed_report(
         if (values == "both" or ln["kind"] == values)
         and (supplier_id is None or ln["supplier_id"] == supplier_id)
     ]
-    names = user_names({ln["user"] for ln in lines} | {start_user or "", end_user or ""})
+    names = user_names(
+        {ln["user"] for ln in lines} | {start_user or "", end_user or ""}
+    )
     lo = _order(start_user, names) if start_user else None
     hi = _order(end_user, names) if end_user else None
 
@@ -151,13 +166,26 @@ def detailed_report(
                 d = ln["dept"]
                 depts[(d.number, d.name) if d else (None, "Unassigned")].append(ln)
             sections = [
-                {"department": f"{num} – {name}" if num is not None else name, "rows": item_rows(ls), "totals": _sum(ls)}
-                for (num, name), ls in sorted(depts.items(), key=lambda kv: (kv[0][0] is None, kv[0][0] or 0))
+                {
+                    "department": f"{num} – {name}" if num is not None else name,
+                    "rows": item_rows(ls),
+                    "totals": _sum(ls),
+                }
+                for (num, name), ls in sorted(
+                    depts.items(), key=lambda kv: (kv[0][0] is None, kv[0][0] or 0)
+                )
             ]
         else:
-            sections = [{"department": None, "rows": item_rows(group), "totals": _sum(group)}]
+            sections = [
+                {"department": None, "rows": item_rows(group), "totals": _sum(group)}
+            ]
         salesmen.append(
-            {"username": username, "salesman": _label(username, names), "sections": sections, "totals": _sum(group)}
+            {
+                "username": username,
+                "salesman": _label(username, names),
+                "sections": sections,
+                "totals": _sum(group),
+            }
         )
 
     all_lines = [ln for u in by_user.values() for ln in u]
@@ -189,7 +217,10 @@ def masterfile_report(debtors, keys=None):
         key, label = _salesman_of(d, area_names)
         if keys is not None and key not in keys:
             continue
-        row = by.setdefault(key, {"key": key, "salesman": label, "accounts": 0, **{f: ZERO for f in fields}})
+        row = by.setdefault(
+            key,
+            {"key": key, "salesman": label, "accounts": 0, **{f: ZERO for f in fields}},
+        )
         row["accounts"] += 1
         row["sales_mtd"] += d.dsalesm
         row["profit_mtd"] += d.dprofitm

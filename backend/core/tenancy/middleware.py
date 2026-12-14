@@ -326,47 +326,18 @@ class TenantMiddleware:
         logger = logging.getLogger(__name__)
 
         shop = None
+        # Where the shop came from - TenantJWTAuthentication uses this to decide
+        # between rejecting (explicit client request for a shop the user can't
+        # access) and falling back to the user's own shop (stale session/claim).
+        request.shop_source = None
 
-        # METHOD 0: Extract shop directly from JWT token (highest priority)
-        # This enables fully stateless, pre-auth shop identification
-        if not shop:
-            access_token = request.COOKIES.get("access_token")
-            if access_token:
-                try:
-                    from rest_framework_simplejwt.tokens import AccessToken
-
-                    token = AccessToken(access_token)
-                    shop_id = token.get("current_shop_id")
-                    logger.debug(
-                        f"[_identify_shop] Method 0 - Token has current_shop_id: {shop_id}"
-                    )
-                    if shop_id:
-                        shop = Shop.objects.filter(
-                            tenant=tenant, id=shop_id, is_active=True
-                        ).first()
-                        if shop and settings.DEBUG:
-                            logger.debug(
-                                f"[_identify_shop] Shop from JWT token: {shop.name}"
-                            )
-                except Exception as e:
-                    if settings.DEBUG:
-                        logger.debug(
-                            f"[_identify_shop] JWT shop extraction failed: {e}"
-                        )
-
-        # DEBUG: Log the tenant details
-        logger.debug(
-            f"[_identify_shop] Starting with tenant={tenant.name}, tenant.shops.count={tenant.shops.count()}"
-        )
-
-        # Method 1: From session FIRST (most reliable - set during login/switch)
-        # IMPORTANT: Read session directly, don't require authentication
-        # This ensures correct shop is used even before auth middleware runs
-        if (
-            not shop
-            and hasattr(request, "session")
-            and "current_shop_id" in request.session
-        ):
+        # Method 1: From session FIRST - this is what /tenants/switch-shop/ and
+        # login write, so it reflects the user's latest explicit shop choice.
+        # It must win over the JWT claim below: the claim is minted once at
+        # login and is NOT updated by switch-shop, so letting it win pinned
+        # users to their login-time (usually main) shop after switching.
+        # Membership is enforced later in TenantJWTAuthentication.
+        if hasattr(request, "session") and "current_shop_id" in request.session:
             try:
                 session_shop_id = request.session.get("current_shop_id")
                 if session_shop_id:
@@ -376,6 +347,7 @@ class TenantMiddleware:
                     shop = Shop.objects.get(
                         tenant=tenant, id=session_shop_id, is_active=True
                     )
+                    request.shop_source = "session"
                     if settings.DEBUG:
                         logger.debug(f"Shop from session: {shop.name}")
             except Shop.DoesNotExist:
@@ -383,6 +355,28 @@ class TenantMiddleware:
                 # Clear invalid shop from session
                 request.session.pop("current_shop_id", None)
                 request.session.pop("current_shop_schema", None)
+
+        # Method 2: shop claim in the JWT (only set by the legacy token-in-body
+        # login endpoints; the cookie logins don't add it).
+        if not shop:
+            access_token = request.COOKIES.get("access_token")
+            if access_token:
+                try:
+                    from rest_framework_simplejwt.tokens import AccessToken
+
+                    token = AccessToken(access_token)
+                    shop_id = token.get("current_shop_id")
+                    if shop_id:
+                        shop = Shop.objects.filter(
+                            tenant=tenant, id=shop_id, is_active=True
+                        ).first()
+                        if shop:
+                            request.shop_source = "jwt"
+                except Exception as e:
+                    if settings.DEBUG:
+                        logger.debug(
+                            f"[_identify_shop] JWT shop extraction failed: {e}"
+                        )
 
         # Method 2: From authenticated user's context (only if session not set)
         # Note: JWT may have overwritten this to first shop, so session should take priority
@@ -407,6 +401,7 @@ class TenantMiddleware:
                     shop = Shop.objects.get(
                         tenant=tenant, id=int(shop_id_header), is_active=True
                     )
+                    request.shop_source = "header"
                     logger.debug(
                         f"Shop from X-Shop-ID header: {shop.name} (id={shop.id}, schema={shop.schema_name})"
                     )
@@ -422,6 +417,8 @@ class TenantMiddleware:
         # SECURITY: Only in DEBUG mode
         if not shop and settings.DEBUG:
             shop = self._identify_shop_dev(request, tenant)
+            if shop:
+                request.shop_source = "header"
 
         # Method 4: Default shop fallback
         if not shop:
@@ -440,6 +437,7 @@ class TenantMiddleware:
                     .first()
                 )
                 if shop:
+                    request.shop_source = "default"
                     logger.debug(
                         f"[_identify_shop] Found default shop: {shop.name} (schema: {shop.schema_name})"
                     )

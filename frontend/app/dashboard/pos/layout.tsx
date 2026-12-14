@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import { ArrowLeft } from 'lucide-react';
+import { OfflineStatusBar } from '@/components/pos/OfflineStatusBar';
 
 const POS_ROOT = '/dashboard/pos';
 
@@ -12,6 +13,7 @@ export default function POSLayout({ children }: { children: React.ReactNode }) {
 
   return (
     <>
+      <OfflineStatusBar />
       {!isRoot && (
         <div className="mb-3">
           <Link

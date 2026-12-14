@@ -178,7 +178,6 @@ export default function CreateJobCostingPage() {
           quantity: item.quantity,
           unit_price: item.unit_rate,
           discount_percentage: 0,
-          tax_code: 1, // 1 = STANDARD (14%)
           stock_code: item.stock_item?.stock_code || ''
         }));
         

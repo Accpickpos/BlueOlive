@@ -14,9 +14,9 @@ from apps.pos.models import CashSale, CreditNote, Invoice, JobCard
 from apps.purchase_orders.models import PurchaseOrder
 from apps.shop_filter_mixin import ShopFilterMixin
 from django.db import transaction as db_transaction
-from django.http import HttpResponse
 from django.db.models import Count, F, Q, Sum
 from django.db.models.functions import TruncMonth
+from django.http import HttpResponse
 from django_filters.rest_framework import DjangoFilterBackend
 from rest_framework import filters, status, viewsets
 from rest_framework.decorators import action
@@ -456,7 +456,10 @@ class DebtorViewSet(
             )
             return Response(data)
         except ValueError as e:
-            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=False, methods=["get"], url_path="account-performance")
     def account_performance_report(self, request):
@@ -507,7 +510,10 @@ class DebtorViewSet(
                 raise ValueError("type must be 'sales_gp' or 'ytd_sales'")
             return Response(data)
         except ValueError as e:
-            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=False, methods=["get"], url_path="items-sold")
     def items_sold_report(self, request):
@@ -526,7 +532,11 @@ class DebtorViewSet(
             debtor = None
             account = request.query_params.get("account")
             if account:
-                debtor = self.get_queryset().filter(dno=account).first() if account.isdigit() else None
+                debtor = (
+                    self.get_queryset().filter(dno=account).first()
+                    if account.isdigit()
+                    else None
+                )
                 if debtor is None:
                     raise ValueError(f"Account {account} not found")
             debtor_id = debtor.id if debtor else None
@@ -568,13 +578,23 @@ class DebtorViewSet(
                 raise ValueError("type must be 'mtd' or 'history'")
 
             if debtor:
-                area_names = {s["number"]: s["name"] for s in salesmen_for_debtors(self.get_queryset())}
-                data["account"] = {"dno": debtor.dno, "name": debtor.dname, "salesman": _salesman_of(debtor, area_names)[1]}
+                area_names = {
+                    s["number"]: s["name"]
+                    for s in salesmen_for_debtors(self.get_queryset())
+                }
+                data["account"] = {
+                    "dno": debtor.dno,
+                    "name": debtor.dname,
+                    "salesman": _salesman_of(debtor, area_names)[1],
+                }
             else:
                 data["account"] = None
             return Response(data)
         except ValueError as e:
-            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=False, methods=["get"], url_path="address-labels")
     def address_labels(self, request):
@@ -603,7 +623,10 @@ class DebtorViewSet(
             )
             return Response({"count": len(labels), "labels": labels})
         except ValueError as e:
-            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=False, methods=["get"], url_path="area-user-report")
     def area_user_report(self, request):
@@ -622,14 +645,21 @@ class DebtorViewSet(
         try:
             kind = request.query_params.get("type", "ytd")
             if kind == "ytd":
-                report_date = self._parse_date_param(request, "report_date") or date.today()
+                report_date = (
+                    self._parse_date_param(request, "report_date") or date.today()
+                )
                 include_zero = self._yes(request, "include_zero", False)
                 usernames = (
-                    [u["username"] for u in salesman_users(self.get_queryset(), request.user)]
+                    [
+                        u["username"]
+                        for u in salesman_users(self.get_queryset(), request.user)
+                    ]
                     if include_zero
                     else []
                 )
-                data = au.ytd_report(report_date, include_zero=include_zero, all_usernames=usernames)
+                data = au.ytd_report(
+                    report_date, include_zero=include_zero, all_usernames=usernames
+                )
             elif kind == "detailed":
                 start = self._parse_date_param(request, "start_date")
                 end = self._parse_date_param(request, "end_date")
@@ -658,7 +688,10 @@ class DebtorViewSet(
                 raise ValueError("type must be ytd, detailed or masterfile")
             return Response(data)
         except ValueError as e:
-            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=False, methods=["get"], url_path="transactions-report")
     def transactions_report(self, request):
@@ -676,16 +709,25 @@ class DebtorViewSet(
                 raise ValueError("start_date and end_date are required")
             if start > end:
                 raise ValueError("start_date must be on or before end_date")
-            kinds = [k for k in (request.query_params.get("kinds") or "").split(",") if k]
+            kinds = [
+                k for k in (request.query_params.get("kinds") or "").split(",") if k
+            ]
             unknown = [k for k in kinds if k not in KIND_KEYS]
             if unknown:
                 raise ValueError("Unknown transaction kind: " + ", ".join(unknown))
             data = transactions_report(
-                self.get_queryset(), start, end, kinds=kinds, mode=request.query_params.get("mode", "detailed")
+                self.get_queryset(),
+                start,
+                end,
+                kinds=kinds,
+                mode=request.query_params.get("mode", "detailed"),
             )
             return Response(data)
         except ValueError as e:
-            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=False, methods=["get"], url_path="department-analysis")
     def department_analysis(self, request):
@@ -720,7 +762,9 @@ class DebtorViewSet(
                     start_dept=dept("start_dept"),
                 )
             elif kind == "ytd":
-                data = da.ytd_report(report_date, include_zero=self._yes(request, "include_zero", False))
+                data = da.ytd_report(
+                    report_date, include_zero=self._yes(request, "include_zero", False)
+                )
             elif kind == "detailed":
                 mode = request.query_params.get("mode", "detailed")
                 if mode not in ("detailed", "totals"):
@@ -728,7 +772,11 @@ class DebtorViewSet(
                 debtor_id = None
                 account = request.query_params.get("account")
                 if account:
-                    debtor = self.get_queryset().filter(dno=account).first() if account.isdigit() else None
+                    debtor = (
+                        self.get_queryset().filter(dno=account).first()
+                        if account.isdigit()
+                        else None
+                    )
                     if debtor is None:
                         raise ValueError(f"Account {account} not found")
                     debtor_id = debtor.id
@@ -746,12 +794,17 @@ class DebtorViewSet(
                     raise ValueError("start_date and end_date are required")
                 if start > end:
                     raise ValueError("start_date must be on or before end_date")
-                data = da.cash_account_report(start, end, include_qty=self._yes(request, "include_qty", False))
+                data = da.cash_account_report(
+                    start, end, include_qty=self._yes(request, "include_qty", False)
+                )
             else:
                 raise ValueError("type must be current, ytd, detailed or cash_account")
             return Response(data)
         except ValueError as e:
-            return Response({"status": "error", "message": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"status": "error", "message": str(e)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
     @action(detail=False, methods=["get"], url_path="account-details")
     def account_details(self, request):
@@ -827,7 +880,9 @@ class DebtorViewSet(
                 self.get_queryset(),
                 as_of=self._parse_date_param(request, "as_of"),
                 sort=sort,
-                include_no_transactions=self._yes(request, "include_no_transactions", True),
+                include_no_transactions=self._yes(
+                    request, "include_no_transactions", True
+                ),
                 salesman=salesman,
                 salesman_user=salesman_user,
             )
@@ -898,7 +953,9 @@ class DebtorViewSet(
             end_date = self._parse_date_param(request, "end_date")
             if start_date and end_date and start_date > end_date:
                 raise ValueError("start_date must be on or before end_date")
-            data = control_enquiry(self.get_queryset(), start_date=start_date, end_date=end_date)
+            data = control_enquiry(
+                self.get_queryset(), start_date=start_date, end_date=end_date
+            )
             return Response(data)
         except ValueError as e:
             return Response(
@@ -1081,7 +1138,10 @@ class DebtorViewSet(
 
         mode = request.data.get("mode") or "preview"
         if mode not in ("preview", "print", "email"):
-            return Response({"error": "mode must be preview, print or email"}, status=status.HTTP_400_BAD_REQUEST)
+            return Response(
+                {"error": "mode must be preview, print or email"},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         try:
             opts = statements.parse_options(request.data)
             tenant = getattr(request, "tenant", None)
@@ -1105,7 +1165,8 @@ class DebtorViewSet(
                         "dno": d.dno,
                         "name": d.dname,
                         "email": d.email,
-                        "salesman": d.salesman_name or (str(d.darea) if d.darea is not None else ""),
+                        "salesman": d.salesman_name
+                        or (str(d.darea) if d.darea is not None else ""),
                         "amount_due": amount,
                     }
                     for d, amount in accounts
@@ -1123,16 +1184,18 @@ class DebtorViewSet(
         above the statement).
         """
         from django.conf import settings
+        from django.core.exceptions import ValidationError as DjangoValidationError
         from django.core.mail import EmailMultiAlternatives
         from django.core.validators import validate_email
-        from django.core.exceptions import ValidationError as DjangoValidationError
         from django.utils.html import strip_tags
 
         debtor = self.get_object()
         recipient = (request.data.get("recipient_email") or debtor.email or "").strip()
         if not recipient:
             return Response(
-                {"error": "This debtor has no email address on file. Enter one to send the statement."},
+                {
+                    "error": "This debtor has no email address on file. Enter one to send the statement."
+                },
                 status=status.HTTP_400_BAD_REQUEST,
             )
         try:
@@ -1164,7 +1227,9 @@ class DebtorViewSet(
             statement_data, tenant=tenant, message=message
         )
         end_date = statement_data["end_date"]
-        end_label = end_date if isinstance(end_date, str) else end_date.strftime("%d/%m/%Y")
+        end_label = (
+            end_date if isinstance(end_date, str) else end_date.strftime("%d/%m/%Y")
+        )
         subject = f"Statement for account {debtor.dno} as at {end_label}"
         if company:
             subject = f"{company} - {subject}"
@@ -1192,7 +1257,11 @@ class DebtorViewSet(
             )
 
         return Response(
-            {"success": True, "message": f"Statement emailed to {recipient}", "recipient": recipient}
+            {
+                "success": True,
+                "message": f"Statement emailed to {recipient}",
+                "recipient": recipient,
+            }
         )
 
     @action(detail=True, methods=["get"], url_path="sales-history")

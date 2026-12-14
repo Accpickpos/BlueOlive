@@ -14,7 +14,9 @@ from rest_framework.test import APIClient
 class AccountSalesHistoryTests(TestCase):
     @classmethod
     def setUpTestData(cls):
-        cls.tax = TaxCode.objects.create(code=1, description="VAT", rate=Decimal("15.00"))
+        cls.tax = TaxCode.objects.create(
+            code=1, description="VAT", rate=Decimal("15.00")
+        )
         cls.dept = SalesDepartment.objects.create(number=7, name="Hardware")
         cls.item = StockItem.objects.create(
             stock_code="HAM001",

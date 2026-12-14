@@ -86,11 +86,15 @@ def sales_lines(start, end, debtor_id=None):
                 "kind": "account",
                 "dept": item.department if item else None,
                 "date": inv.invoice_date,
-                "time": timezone.localtime(created).strftime("%H:%M") if created else "",
+                "time": (
+                    timezone.localtime(created).strftime("%H:%M") if created else ""
+                ),
                 "doc": inv.invoice_number,
                 "doc_type": "IN",
                 "debtor_id": inv.debtor_id,
-                "customer": f"{inv.debtor.dno} {inv.debtor.dname}" if inv.debtor else "",
+                "customer": (
+                    f"{inv.debtor.dno} {inv.debtor.dname}" if inv.debtor else ""
+                ),
                 "stock_code": ln.stock_code,
                 "description": ln.description,
                 "user": inv.created_by or "",
@@ -119,10 +123,16 @@ def sales_lines(start, end, debtor_id=None):
 
     # Credit notes refunded to an account post a SALE_RETURN with the credit
     # number in comments (a cancellation posts "CANC-<number>").
-    refs = {(m.comments or "").removeprefix("CANC-") for m in moves if not m.debtor_id and m.comments}
+    refs = {
+        (m.comments or "").removeprefix("CANC-")
+        for m in moves
+        if not m.debtor_id and m.comments
+    }
     account_credits = {
         cn.credit_number: cn.debtor_account
-        for cn in CreditNote.objects.filter(credit_number__in=refs, refund_type="ACCOUNT")
+        for cn in CreditNote.objects.filter(
+            credit_number__in=refs, refund_type="ACCOUNT"
+        )
     }
     debtors_by_no = {
         str(d.dno): d
@@ -154,9 +164,20 @@ def sales_lines(start, end, debtor_id=None):
                 "kind": kind,
                 "dept": m.department or (item.department if item else None),
                 "date": m.transaction_date,
-                "time": m.transaction_time.strftime("%H:%M") if m.transaction_time else "",
-                "doc": m.comments or (str(m.transaction_number) if m.transaction_number is not None else ""),
-                "doc_type": "CN" if is_return and kind == "account" else ("RT" if is_return else "CS"),
+                "time": (
+                    m.transaction_time.strftime("%H:%M") if m.transaction_time else ""
+                ),
+                "doc": m.comments
+                or (
+                    str(m.transaction_number)
+                    if m.transaction_number is not None
+                    else ""
+                ),
+                "doc_type": (
+                    "CN"
+                    if is_return and kind == "account"
+                    else ("RT" if is_return else "CS")
+                ),
                 "debtor_id": debtor.id if debtor else None,
                 "customer": f"{debtor.dno} {debtor.dname}" if debtor else "Cash sale",
                 "stock_code": item.stock_code if item else "",
@@ -184,7 +205,9 @@ def _in_dept_range(key, start_dept, end_dept):
         return True
     if number is None:  # "Unassigned" only shows on an unbounded report
         return False
-    return (start_dept is None or number >= start_dept) and (end_dept is None or number <= end_dept)
+    return (start_dept is None or number >= start_dept) and (
+        end_dept is None or number <= end_dept
+    )
 
 
 def _sort_key(key):
@@ -197,7 +220,9 @@ def _totals(rows, keys):
 
 def _dept_rows(lines, include_zero, start_dept=None, end_dept=None):
     """{dept key: {qty, value, vat, cost, cash, account}} incl. zero departments if asked."""
-    by = defaultdict(lambda: {k: ZERO for k in ("qty", "value", "vat", "cost", "cash", "account")})
+    by = defaultdict(
+        lambda: {k: ZERO for k in ("qty", "value", "vat", "cost", "cash", "account")}
+    )
     for ln in lines:
         b = by[_dept_key(ln["dept"])]
         b["qty"] += ln["qty"]
@@ -238,12 +263,20 @@ def current_report(report_date, include_zero=False, include_vat=False, start_dep
             row["vat"] = b["vat"]
             row["sales_incl"] = b["value"] + b["vat"]
         rows.append(row)
-    keys = ["qty", "sales", "cost", "gp"] + (["vat", "sales_incl"] if include_vat else [])
+    keys = ["qty", "sales", "cost", "gp"] + (
+        ["vat", "sales_incl"] if include_vat else []
+    )
     totals = _totals(rows, keys)
     totals["gp_pct"] = _pct(totals["gp"], totals["sales"])
     for r in rows:
         r["pct_of_total"] = _pct(r["sales"], totals["sales"])
-    return {"start_date": start, "end_date": end, "include_vat": include_vat, "rows": rows, "totals": totals}
+    return {
+        "start_date": start,
+        "end_date": end,
+        "include_vat": include_vat,
+        "rows": rows,
+        "totals": totals,
+    }
 
 
 def ytd_report(report_date, include_zero=False):
@@ -262,8 +295,17 @@ def ytd_report(report_date, include_zero=False):
         total = sum(values.values(), ZERO)
         if not include_zero and not total and not any(values.values()):
             continue
-        rows.append({"number": key[0], "name": key[1], "months": [values[m] for m in months], "total": total})
-    month_totals = [sum((r["months"][i] for r in rows), ZERO) for i in range(len(months))]
+        rows.append(
+            {
+                "number": key[0],
+                "name": key[1],
+                "months": [values[m] for m in months],
+                "total": total,
+            }
+        )
+    month_totals = [
+        sum((r["months"][i] for r in rows), ZERO) for i in range(len(months))
+    ]
     return {
         "start_date": start,
         "end_date": report_date,
@@ -274,7 +316,9 @@ def ytd_report(report_date, include_zero=False):
     }
 
 
-def detailed_report(report_date, start_dept=None, end_dept=None, mode="detailed", debtor_id=None):
+def detailed_report(
+    report_date, start_dept=None, end_dept=None, mode="detailed", debtor_id=None
+):
     """
     Stock items sold per department, month to the report date.
 
@@ -291,8 +335,16 @@ def detailed_report(report_date, start_dept=None, end_dept=None, mode="detailed"
 
     def item_row(code, desc, qty, value, cost, **extra):
         gp, gp_pct = _gp(value, cost)
-        return {"stock_code": code, "description": desc, "qty": qty, "value": value, "cost": cost,
-                "gp": gp, "gp_pct": gp_pct, **extra}
+        return {
+            "stock_code": code,
+            "description": desc,
+            "qty": qty,
+            "value": value,
+            "cost": cost,
+            "gp": gp,
+            "gp_pct": gp_pct,
+            **extra,
+        }
 
     departments = []
     for key in sorted(grouped, key=_sort_key):
@@ -305,23 +357,44 @@ def detailed_report(report_date, start_dept=None, end_dept=None, mode="detailed"
                 it[1] += ln["value"]
                 it[2] += ln["cost"]
                 it[3] = it[3] or ln["description"]
-            rows = [item_row(code, v[3], v[0], v[1], v[2]) for code, v in sorted(items.items())]
+            rows = [
+                item_row(code, v[3], v[0], v[1], v[2])
+                for code, v in sorted(items.items())
+            ]
         else:
             lines.sort(key=lambda ln: (ln["date"], ln["time"], ln["doc"]))
             rows = [
                 item_row(
-                    ln["stock_code"], ln["description"], ln["qty"], ln["value"], ln["cost"],
-                    doc_type=ln["doc_type"], doc=ln["doc"], customer=ln["customer"], date=ln["date"],
+                    ln["stock_code"],
+                    ln["description"],
+                    ln["qty"],
+                    ln["value"],
+                    ln["cost"],
+                    doc_type=ln["doc_type"],
+                    doc=ln["doc"],
+                    customer=ln["customer"],
+                    date=ln["date"],
                 )
                 for ln in lines
             ]
         t = _totals(rows, ["qty", "value", "cost", "gp"])
         t["gp_pct"] = _pct(t["gp"], t["value"])
-        departments.append({"number": key[0], "name": key[1], "rows": rows, "totals": t})
+        departments.append(
+            {"number": key[0], "name": key[1], "rows": rows, "totals": t}
+        )
 
-    grand = {k: sum((d["totals"][k] for d in departments), ZERO) for k in ("qty", "value", "cost", "gp")}
+    grand = {
+        k: sum((d["totals"][k] for d in departments), ZERO)
+        for k in ("qty", "value", "cost", "gp")
+    }
     grand["gp_pct"] = _pct(grand["gp"], grand["value"])
-    return {"start_date": start, "end_date": end, "mode": mode, "departments": departments, "totals": grand}
+    return {
+        "start_date": start,
+        "end_date": end,
+        "mode": mode,
+        "departments": departments,
+        "totals": grand,
+    }
 
 
 def cash_account_report(start, end, include_qty=False):
@@ -331,8 +404,16 @@ def cash_account_report(start, end, include_qty=False):
     for key in sorted(by, key=_sort_key):
         b = by[key]
         gp, gp_pct = _gp(b["value"], b["cost"])
-        row = {"number": key[0], "name": key[1], "cash": b["cash"], "account": b["account"],
-               "total": b["value"], "cost": b["cost"], "gp": gp, "gp_pct": gp_pct}
+        row = {
+            "number": key[0],
+            "name": key[1],
+            "cash": b["cash"],
+            "account": b["account"],
+            "total": b["value"],
+            "cost": b["cost"],
+            "gp": gp,
+            "gp_pct": gp_pct,
+        }
         if include_qty:
             row["qty"] = b["qty"]
         rows.append(row)
@@ -341,4 +422,10 @@ def cash_account_report(start, end, include_qty=False):
     totals["gp_pct"] = _pct(totals["gp"], totals["total"])
     for r in rows:
         r["pct_of_total"] = _pct(r["total"], totals["total"])
-    return {"start_date": start, "end_date": end, "include_qty": include_qty, "rows": rows, "totals": totals}
+    return {
+        "start_date": start,
+        "end_date": end,
+        "include_qty": include_qty,
+        "rows": rows,
+        "totals": totals,
+    }

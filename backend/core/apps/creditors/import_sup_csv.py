@@ -12,6 +12,7 @@ from rest_framework.parsers import MultiPartParser
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from tenancy.models import Shop, Tenant
+from tenancy.permissions import IsAdmin
 from tenancy.tenant_context import clear_current, set_current_shop, set_current_tenant
 from tenancy.utils import register_tenant_connection
 
@@ -415,6 +416,11 @@ def _resolve_tenant_shop(request):
             Response({"error": f"Shop {sid} not found in your tenant"}, status=403),
         )
 
+    # Defence in depth on top of IsAdmin: the requester must be able to
+    # access this specific shop. 404 (not 403) so shop ids can't be probed.
+    if not request.user.can_access_shop(shop.id):
+        return None, None, Response({"error": "Shop not found"}, status=404)
+
     return tenant, shop, None
 
 
@@ -563,7 +569,7 @@ def analyze_csv(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_supmast(request):
     """
@@ -717,7 +723,7 @@ def import_supmast(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_suptran(request):
     """
@@ -830,7 +836,7 @@ def import_suptran(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_supopen(request):
     """
@@ -962,7 +968,7 @@ def import_supopen(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_supoaud(request):
     """
@@ -1045,7 +1051,7 @@ def import_supoaud(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_supcrmas(request):
     """
@@ -1158,7 +1164,7 @@ def import_supcrmas(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_supcrtrn(request):
     """
@@ -1314,7 +1320,7 @@ def import_supcrtrn(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_supexp(request):
     """
@@ -1439,7 +1445,7 @@ def import_supexp(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_supexpt(request):
     """
@@ -1606,7 +1612,7 @@ def import_supexpt(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAuthenticated, IsAdmin])
 @parser_classes([MultiPartParser])
 def import_suppo(request):
     """

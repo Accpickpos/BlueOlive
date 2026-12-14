@@ -4,6 +4,8 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
 
+from apps.settings.tax import vat_fraction_for_code
+
 
 class PurchaseOrder(models.Model):
     """Purchase Order header (POMAST equivalent)"""
@@ -244,7 +246,7 @@ class PurchaseOrderLine(models.Model):
     )
 
     # Tax code
-    tax_code = models.IntegerField(default=1)  # 1=14%, 2=0%
+    tax_code = models.IntegerField(default=1)  # admin tax code number
 
     # Flags
     is_fully_received = models.BooleanField(default=False)
@@ -282,10 +284,9 @@ class PurchaseOrderLine(models.Model):
 
         # Ordered totals
         self.total_exclusive = self.quantity * net_price
-        if self.tax_code == 1:
-            self.total_vat = self.total_exclusive * Decimal("0.14")
-        else:
-            self.total_vat = Decimal("0")
+        # Rate from the admin tax code (Settings > Tax Codes), never assumed.
+        vat_fraction = vat_fraction_for_code(self.tax_code)
+        self.total_vat = self.total_exclusive * vat_fraction
         self.total_inclusive = self.total_exclusive + self.total_vat
 
         # Outstanding totals
@@ -293,10 +294,7 @@ class PurchaseOrderLine(models.Model):
             self.quantity - self.quantity_delivered - self.free_quantity
         )
         self.outstanding_exclusive = self.quantity_outstanding * net_price
-        if self.tax_code == 1:
-            self.outstanding_vat = self.outstanding_exclusive * Decimal("0.14")
-        else:
-            self.outstanding_vat = Decimal("0")
+        self.outstanding_vat = self.outstanding_exclusive * vat_fraction
         self.outstanding_inclusive = self.outstanding_exclusive + self.outstanding_vat
 
         # Check if fully received
@@ -446,11 +444,7 @@ class PurchaseOrderReceiptLine(models.Model):
         """Calculate line totals from quantity and cost"""
         self.line_exclusive = self.quantity_received * self.actual_unit_cost
         tax_code = self.purchase_order_line.tax_code
-
-        if tax_code == 1:
-            self.line_vat = self.line_exclusive * Decimal("0.14")
-        else:
-            self.line_vat = Decimal("0")
+        self.line_vat = self.line_exclusive * vat_fraction_for_code(tax_code)
 
         self.line_inclusive = self.line_exclusive + self.line_vat
 

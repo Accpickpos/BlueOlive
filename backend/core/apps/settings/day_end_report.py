@@ -141,7 +141,9 @@ def _tenders(cash, cheque, cred, speed) -> str:
     return f"{_m(cash):>23}{_m(cheque):>9}{_m(cred):>10}{_m(speed):>9}"
 
 
-def _split_tenders(tenders, change_given: Decimal, total: Decimal) -> Dict[str, Decimal]:
+def _split_tenders(
+    tenders, change_given: Decimal, total: Decimal
+) -> Dict[str, Decimal]:
     split = {"cash": ZERO, "cheque": ZERO, "card": ZERO}
     if not tenders:
         split["cash"] = total
@@ -166,7 +168,9 @@ def _split_tenders(tenders, change_given: Decimal, total: Decimal) -> Dict[str, 
 def _user_label(user) -> str:
     if user is None:
         return "UNKNOWN USER"
-    name = (getattr(user, "full_name", "") or getattr(user, "username", "") or "").strip()
+    name = (
+        getattr(user, "full_name", "") or getattr(user, "username", "") or ""
+    ).strip()
     return name.upper() or f"USER {user.pk}"
 
 
@@ -180,7 +184,6 @@ def collect(process_date: date) -> Dict[int, StationTotals]:
         Payout,
         ReceiptOnAccount,
     )
-
     from django.contrib.auth import get_user_model
 
     rows: Dict[int, list] = defaultdict(list)  # user id -> [(sort_key, line)]
@@ -197,9 +200,13 @@ def collect(process_date: date) -> Dict[int, StationTotals]:
         created = getattr(obj, "created_at", None)
         return (created or timezone.now(), t)
 
-    for s in CashSale.objects.filter(
-        sale_date=process_date, is_posted=True, is_cancelled=False
-    ).select_related("cashier").prefetch_related("tenders"):
+    for s in (
+        CashSale.objects.filter(
+            sale_date=process_date, is_posted=True, is_cancelled=False
+        )
+        .select_related("cashier")
+        .prefetch_related("tenders")
+    ):
         stn = ukey(s.cashier)
         st = stations[stn]
         total = _d(s.total_amount)
@@ -242,8 +249,11 @@ def collect(process_date: date) -> Dict[int, StationTotals]:
         st = stations[stn]
         debtor = inv.debtor
         line = _prefix(
-            "IN", inv.invoice_number, _time(inv),
-            getattr(debtor, "dno", "") or "", getattr(debtor, "dname", "") or "",
+            "IN",
+            inv.invoice_number,
+            _time(inv),
+            getattr(debtor, "dno", "") or "",
+            getattr(debtor, "dname", "") or "",
         ) + _amounts(inv.subtotal, inv.vat_amount, inv.total_amount)
         rows[stn].append((sort_key(inv), line))
         st.invoices += _d(inv.total_amount)
@@ -256,7 +266,10 @@ def collect(process_date: date) -> Dict[int, StationTotals]:
         stn = ukey(cn.cashier)
         st = stations[stn]
         line = _prefix(
-            "CN", cn.credit_number, _time(cn), cn.debtor_account or "",
+            "CN",
+            cn.credit_number,
+            _time(cn),
+            cn.debtor_account or "",
             cn.customer_name or "CREDIT NOTE",
         ) + _amounts(cn.subtotal, cn.vat_amount, cn.total_amount)
         rows[stn].append((sort_key(cn), line))
@@ -288,10 +301,17 @@ def collect(process_date: date) -> Dict[int, StationTotals]:
         cash = amount if r.tender_type == "CASH" else ZERO
         card = amount if r.tender_type == "SPEEDPOINT" else ZERO
         cheque = amount - cash - card  # CHEQUE / EFT
-        line = _prefix(
-            "PM", r.receipt_number, _time(r), r.debtor_account or "",
-            r.debtor_name or "",
-        ) + _amounts(ZERO, ZERO, amount) + _tenders(cash, cheque, card, ZERO)
+        line = (
+            _prefix(
+                "PM",
+                r.receipt_number,
+                _time(r),
+                r.debtor_account or "",
+                r.debtor_name or "",
+            )
+            + _amounts(ZERO, ZERO, amount)
+            + _tenders(cash, cheque, card, ZERO)
+        )
         rows[stn].append((sort_key(r), line))
         st.receipts += amount
         st.receipt_count += 1
@@ -302,9 +322,7 @@ def collect(process_date: date) -> Dict[int, StationTotals]:
         st.cheque_count += 1 if cheque else 0
         st.card_count += 1 if card else 0
 
-    for p in Payout.objects.filter(payout_date=process_date).select_related(
-        "cashier"
-    ):
+    for p in Payout.objects.filter(payout_date=process_date).select_related("cashier"):
         stn = ukey(p.cashier)
         st = stations[stn]
         amount = _d(p.amount)
@@ -325,14 +343,17 @@ def collect(process_date: date) -> Dict[int, StationTotals]:
         stations[stn].lines = [line for _, line in items]
 
     # Order users by name, with "no user" last
-    return dict(
-        sorted(stations.items(), key=lambda kv: (kv[0] == 0, kv[1].user_name))
-    )
+    return dict(sorted(stations.items(), key=lambda kv: (kv[0] == 0, kv[1].user_name)))
 
 
 def department_performance(process_date: date) -> List[dict]:
     """Sales (excl VAT, net of returns), GP and qty per department."""
-    from apps.pos.models import CashReturnLine, CashSaleLine, CreditNoteLine, InvoiceLine
+    from apps.pos.models import (
+        CashReturnLine,
+        CashSaleLine,
+        CreditNoteLine,
+        InvoiceLine,
+    )
     from apps.stock_control.models import StockItem
 
     excluded = ["DRAFT", "CANCELLED", "VOID"]
@@ -364,7 +385,7 @@ def department_performance(process_date: date) -> List[dict]:
     )
 
     all_lines = cash_lines + inv_lines + cn_lines + cr_lines
-    codes = {l["stock_code"] for l in all_lines if l["stock_code"]}
+    codes = {ln["stock_code"] for ln in all_lines if ln["stock_code"]}
     items = {
         row["stock_code"]: row
         for row in StockItem.objects.filter(stock_code__in=codes).values(
@@ -383,30 +404,30 @@ def department_performance(process_date: date) -> List[dict]:
             {"cash": ZERO, "account": ZERO, "gp": ZERO, "qty": Decimal("0")},
         )
 
-    def qty(l):
-        return Decimal(str(l["quantity"] or 0))
+    def qty(ln):
+        return Decimal(str(ln["quantity"] or 0))
 
-    def cost(l):
-        item = items.get(l["stock_code"]) or {}
-        return _d(Decimal(str(item.get("cost_price") or 0)) * qty(l))
+    def cost(ln):
+        item = items.get(ln["stock_code"]) or {}
+        return _d(Decimal(str(item.get("cost_price") or 0)) * qty(ln))
 
-    for l in cash_lines:
-        b = bucket(l["stock_code"])
-        b["cash"] += _d(l["line_total"]) - _d(l["vat_amount"])
-        b["gp"] += _d(l["line_profit"])
-        b["qty"] += qty(l)
-    for l in inv_lines:
-        b = bucket(l["stock_code"])
-        b["account"] += _d(l["line_total"])
-        b["gp"] += _d(l["line_profit"])
-        b["qty"] += qty(l)
+    for ln in cash_lines:
+        b = bucket(ln["stock_code"])
+        b["cash"] += _d(ln["line_total"]) - _d(ln["vat_amount"])
+        b["gp"] += _d(ln["line_profit"])
+        b["qty"] += qty(ln)
+    for ln in inv_lines:
+        b = bucket(ln["stock_code"])
+        b["account"] += _d(ln["line_total"])
+        b["gp"] += _d(ln["line_profit"])
+        b["qty"] += qty(ln)
     for lines, key in ((cr_lines, "cash"), (cn_lines, "account")):
-        for l in lines:
-            b = bucket(l["stock_code"])
-            value = _d(l["line_total"]) - _d(l["vat_amount"])
+        for ln in lines:
+            b = bucket(ln["stock_code"])
+            value = _d(ln["line_total"]) - _d(ln["vat_amount"])
             b[key] -= value
-            b["gp"] -= value - cost(l)
-            b["qty"] -= qty(l)
+            b["gp"] -= value - cost(ln)
+            b["qty"] -= qty(ln)
 
     return [
         {"number": num, "name": name, **v, "total": v["cash"] + v["account"]}
@@ -460,8 +481,14 @@ def _station_block(station: int, t: StationTotals) -> List[str]:
         f"{'':2}{t.invoice_count:>11}{t.credit_note_count:>9}{t.receipt_count:>12}"
         f"{'':22}{t.cash_sale_count:>10}{t.cash_return_count:>12}"
     )
-    out = ["", RULE_260, f"SUB-TOTALS FOR USER :{t.user_name}", SUBTOTAL_COLUMNS,
-           values + extra, counts]
+    out = [
+        "",
+        RULE_260,
+        f"SUB-TOTALS FOR USER :{t.user_name}",
+        SUBTOTAL_COLUMNS,
+        values + extra,
+        counts,
+    ]
     if t.rounding_count:
         out.append(f"{'':78}Rounding{t.rounding_count:>6}{_m(t.rounding):>9}")
     if t.cash_return_count:
@@ -611,16 +638,35 @@ def build_report_text(process_date: date) -> str:
     ) + [RULE_122, PAYOUT_COLUMNS, RULE_122, ""]
     for t in stations.values():
         for stn, amount, payee, desc in t.payout_rows:
-            payout.append(f"{stn:<3}{_m(amount):>12}{'':20}{payee[:25]:<25}{desc[:50]:<50}")
-    payout += ["", RULE_122, f"{'':3}{_m(grand.payouts):>12}{'':20}{grand.payout_count} x  POS Pay Outs"]
+            payout.append(
+                f"{stn:<3}{_m(amount):>12}{'':20}{payee[:25]:<25}{desc[:50]:<50}"
+            )
+    payout += [
+        "",
+        RULE_122,
+        f"{'':3}{_m(grand.payouts):>12}{'':20}{grand.payout_count} x  POS Pay Outs",
+    ]
     pages.append("\n".join(payout))
 
     # Departmental Performance for Day-End
     depts = department_performance(process_date)
     dept = _header(
-        company, "Departmental Performance for Day-End", process_date, now, 1, 73, 137, 62
+        company,
+        "Departmental Performance for Day-End",
+        process_date,
+        now,
+        1,
+        73,
+        137,
+        62,
     ) + [RULE_130, DEPT_COLUMNS, RULE_130, "", "", "", "", ""]
-    tot = {"cash": ZERO, "account": ZERO, "total": ZERO, "gp": ZERO, "qty": Decimal("0")}
+    tot = {
+        "cash": ZERO,
+        "account": ZERO,
+        "total": ZERO,
+        "gp": ZERO,
+        "qty": Decimal("0"),
+    }
     grand_sales = sum((d["total"] for d in depts), ZERO)
     for d in depts:
         gp_pct = (d["gp"] / d["total"] * 100) if d["total"] else ZERO

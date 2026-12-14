@@ -1107,7 +1107,9 @@ class MonthlyStatisticReportTest(APITestCase):
         # and a return of 10 in Feb.
         self._sale(self.item_a, date(2025, 1, 10), "100", "1000.00", "6.00")
         self._sale(self.item_a, date(2025, 2, 10), "120", "1200.00", "6.00")
-        self._sale(self.item_a, date(2025, 2, 20), "10", "100.00", "6.00", "SALE_RETURN")
+        self._sale(
+            self.item_a, date(2025, 2, 20), "10", "100.00", "6.00", "SALE_RETURN"
+        )
         # item_b: 2 units in Jan.
         self._sale(self.item_b, date(2025, 1, 15), "2", "40.00", "15.00")
         # Another year - must not be counted in 2025.
@@ -1125,7 +1127,9 @@ class MonthlyStatisticReportTest(APITestCase):
         self.assertEqual(Decimal(str(row["total_cost"])), Decimal("1260.00"))
         self.assertEqual(Decimal(str(row["total_profit"])), Decimal("840.00"))
         self.assertEqual(row["item_count"], 1)
-        self.assertEqual(Decimal(str(by_dept[self.dept_b.pk]["total_sales"])), Decimal("40.00"))
+        self.assertEqual(
+            Decimal(str(by_dept[self.dept_b.pk]["total_sales"])), Decimal("40.00")
+        )
 
     def test_by_item_with_monthly_trend(self):
         response = self.client.get(
@@ -1143,7 +1147,9 @@ class MonthlyStatisticReportTest(APITestCase):
         self.assertEqual(Decimal(str(months[2]["total_sales"])), Decimal("1100.00"))
 
     def test_by_item_lists_every_sold_item_without_filter(self):
-        response = self.client.get(reverse("stockmonthlystatistic-by-item"), {"year": 2025})
+        response = self.client.get(
+            reverse("stockmonthlystatistic-by-item"), {"year": 2025}
+        )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         codes = [r["stock_item_id"] for r in response.data["by_item"]]
         self.assertEqual(codes, [self.item_a.pk, self.item_b.pk])  # by sales desc
@@ -1480,8 +1486,12 @@ class StockEnquiryCompletionTest(APITestCase):
             [r["stock_item_id"] for r in response.data["rows"]], ["EC002", "EC001"]
         )
         ec001 = response.data["rows"][1]
-        self.assertEqual(ec001["by_salesman"]["enq_complete"]["quantity"], Decimal("10"))
-        self.assertEqual(ec001["by_salesman"]["enq_complete"]["value"], Decimal("100.00"))
+        self.assertEqual(
+            ec001["by_salesman"]["enq_complete"]["quantity"], Decimal("10")
+        )
+        self.assertEqual(
+            ec001["by_salesman"]["enq_complete"]["value"], Decimal("100.00")
+        )
         self.assertEqual(ec001["gross_profit"], Decimal("40.00"))
         self.assertEqual(ec001["pct_of_total_sales"], 25.0)
         ec002 = response.data["rows"][0]
@@ -1495,9 +1505,7 @@ class StockEnquiryCompletionTest(APITestCase):
         url = reverse("stocktransaction-salesman-items")
         response = self.client.get(url, {"salesman": "me"})
         self.assertEqual(response.data["salesman"], "enq_complete")
-        self.assertEqual(
-            [r["stock_item_id"] for r in response.data["rows"]], ["EC001"]
-        )
+        self.assertEqual([r["stock_item_id"] for r in response.data["rows"]], ["EC001"])
         self.assertEqual(response.data["rows"][0]["pct_of_total_sales"], 100.0)
         other_month = self.today.month % 12 + 1
         response = self.client.get(url, {"month": other_month})
@@ -1505,9 +1513,7 @@ class StockEnquiryCompletionTest(APITestCase):
         response = self.client.get(url, {"month": 13})
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         response = self.client.get(url, {"search": "bulk"})
-        self.assertEqual(
-            [r["stock_item_id"] for r in response.data["rows"]], ["EC001"]
-        )
+        self.assertEqual([r["stock_item_id"] for r in response.data["rows"]], ["EC001"])
 
     def test_salesmen_list_includes_current_user(self):
         response = self.client.get(reverse("stocktransaction-salesmen"))

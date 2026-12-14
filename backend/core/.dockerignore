@@ -1,0 +1,15 @@
+**/__pycache__
+**/*.pyc
+.venv
+.venv_local
+venv
+.env
+.env.*
+logs
+media
+backups
+staticfiles
+loadtest
+db_config.txt
+*.log
+.pytest_cache

@@ -87,7 +87,9 @@ def account_sales_history(debtor, start_date=None, end_date=None):
 
     # Ledger numbers for POS documents (Invoice.post()/credit note posting
     # store the document number as source_reference) and for legacy TRANOs.
-    ledger = in_range(DebtorTransaction.objects.filter(debtor=debtor), "transaction_date")
+    ledger = in_range(
+        DebtorTransaction.objects.filter(debtor=debtor), "transaction_date"
+    )
     by_source = {}
     by_trano = {}
     for trans_no, trans_type, source_ref in ledger.values_list(
@@ -190,7 +192,9 @@ def account_sales_history(debtor, start_date=None, end_date=None):
                 date=st.transaction_date,
                 transaction_type=trans_type,
                 transaction_number=(
-                    str(st.transaction_number) if st.transaction_number is not None else ""
+                    str(st.transaction_number)
+                    if st.transaction_number is not None
+                    else ""
                 ),
                 reference=st.comments or "",
                 stock_code=st.stock_item.stock_code,

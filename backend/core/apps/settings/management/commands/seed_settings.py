@@ -127,7 +127,7 @@ class Command(BaseSeedCommand):
         """Create tax codes."""
         taxes = [
             {"code": 2, "description": "Zero Rated 0%", "rate": Decimal("0.00")},
-            {"code": 1, "description": "Standard Rate 14%", "rate": Decimal("14.00")},
+            {"code": 1, "description": "Standard Rate 15%", "rate": Decimal("15.00")},
             {"code": 3, "description": "Reduced Rate 8%", "rate": Decimal("8.00")},
         ]
 

@@ -8,7 +8,27 @@ from django.db import connections
 from psycopg2 import extensions
 
 
-def register_tenant_connection(tenant, shop=None):
+def _shop_from_request_context(tenant):
+    """
+    Return the Shop already resolved for the in-flight request (TenantMiddleware /
+    TenantJWTAuthentication store its schema in tenant_context), if it belongs to
+    `tenant`. None outside a request or when no shop has been resolved yet.
+    """
+    from tenancy.tenant_context import get_current_shop, get_current_tenant
+
+    schema = get_current_shop()
+    ctx_tenant = get_current_tenant()
+    if not schema or ctx_tenant is None:
+        return None
+    if getattr(ctx_tenant, "id", None) != getattr(tenant, "id", None):
+        return None
+    try:
+        return tenant.shops.filter(schema_name=schema, is_active=True).first()
+    except Exception:  # nosec - best effort; caller falls back below
+        return None
+
+
+def register_tenant_connection(tenant, shop=None, public_only=False):
     """
     Register tenant database connection using credentials from Django settings.
     This ensures all tenants use the same PostgreSQL credentials as the main database.
@@ -19,7 +39,12 @@ def register_tenant_connection(tenant, shop=None):
     Args:
         tenant: The Tenant object to connect to
         shop: Optional Shop object. If provided, uses this shop's schema.
-              If not provided, falls back to tenant.shops.first() for backward compatibility.
+              If not provided, uses the shop already resolved for the current
+              request (if any), and only then falls back to tenant.shops.first()
+              (management commands / background tasks).
+        public_only: Point the connection at the public schema only (no shop
+              schema). Used for authenticated users with no shop access, so they
+              can never fall through to another shop's data.
     """
     import logging
 
@@ -28,15 +53,22 @@ def register_tenant_connection(tenant, shop=None):
     # Use the tenant's base alias as fallback
     base_alias = tenant.db_alias
 
-    # Get the shop's schema name - use provided shop or fall back to first shop
-    # This ensures proper multi-shop data isolation within a tenant
-    if shop is None:
-        logger.debug(
-            f"[register_tenant_connection] No shop provided, getting first shop for tenant {tenant.name}"
-        )
-        shop = tenant.shops.first()
+    # Get the shop's schema name - use provided shop or fall back.
+    # IMPORTANT: tenant.db_alias is shared by every shop of the tenant and this
+    # function rewrites + evicts it, so a mid-request call without a shop must
+    # NOT silently repoint the request at the tenant's first (main) shop - that
+    # was showing main-shop data inside other shops.
+    if public_only:
+        shop = None
+    elif shop is None:
+        shop = _shop_from_request_context(tenant)
+        if shop is None:
+            logger.debug(
+                f"[register_tenant_connection] No shop provided, getting first shop for tenant {tenant.name}"
+            )
+            shop = tenant.shops.first()
 
-    if shop is None:
+    if shop is None and not public_only:
         logger.warning(
             f"[register_tenant_connection] No shop found for tenant {tenant.name}!"
         )

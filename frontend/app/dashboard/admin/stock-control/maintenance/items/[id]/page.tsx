@@ -10,11 +10,13 @@ import { Input } from '@/components/ui/input';
 import { Select, SelectTrigger, SelectValue, SelectContent, SelectItem } from '@/components/ui/select';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Loader, Save } from 'lucide-react';
+import { useTaxCodes, taxCodeLabel } from '@/lib/taxCodes';
 
 export default function StockItemFormPage() {
   const params = useParams();
   const router = useRouter();
   const queryClient = useQueryClient();
+  const { codes: taxCodes } = useTaxCodes();
   const isNew = params.id === 'new';
 
   const [formData, setFormData] = useState({
@@ -144,8 +146,10 @@ export default function StockItemFormPage() {
                 <SelectValue placeholder="Select Tax Code" />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="1">1 - 15% VAT</SelectItem>
-                <SelectItem value="2">2 - 0% VAT</SelectItem>
+                {/* tax_code is the TaxCode row id; codes and rates come from Admin > Settings > Tax Codes */}
+                {taxCodes.filter((c) => c.id != null).map((c) => (
+                  <SelectItem key={c.id} value={String(c.id)}>{taxCodeLabel(c)}</SelectItem>
+                ))}
               </SelectContent>
             </Select>
           </div>

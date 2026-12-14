@@ -1,6 +1,6 @@
 'use client';
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { apiRequest } from './api';
+import { apiRequest, getApiErrorMessage } from './api';
 import { setTenant, setShops, getTenant } from './shopContext';
 import type { MaybeAxiosError } from '@/lib/types/errors';
 
@@ -129,7 +129,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
     } catch (error: unknown) {
       // Don't crash if shops endpoint fails - user might not have shop access yet
-      console.error('Could not fetch accessible shops:', (error as MaybeAxiosError)?.response?.data || error);
+      // Log a readable reason: Error objects (network failures, timeouts)
+      // serialise to "{}" in the dev overlay, which hides the cause.
+      const err = error as MaybeAxiosError;
+      const status = err?.response?.status;
+      console.error(
+        `Could not fetch accessible shops: ${status ? `HTTP ${status}` : 'no response from server'} - ${getApiErrorMessage(error, 'unknown error')}`
+      );
       setAccessibleShops([]);
       setCurrentShop(null);
     }

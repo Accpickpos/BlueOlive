@@ -71,8 +71,8 @@ ALLOWED_HOSTS = os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1,.localhost"
 )
 
 # Domain configuration for tenant identification
-MAIN_DOMAIN = "localhost"  # For development
-# MAIN_DOMAIN = 'yourdomain.com'  # For production
+# Tenant subdomains hang off this (acme.<MAIN_DOMAIN>). Set it in production.
+MAIN_DOMAIN = os.environ.get("MAIN_DOMAIN", "localhost")
 
 DEFAULT_TENANT_SLUG = "dev"
 USE_DEFAULT_TENANT = True
@@ -120,6 +120,7 @@ TENANT_APPS = [
     "apps.pos",
     "apps.messaging",
     "apps.stockfinder",  # Stockfinder integration
+    "apps.webhooks",  # Outbound webhooks (real-time change notifications)
     "apps.gas",  # LPG cylinder rental/deposit tracking (addon)
 ]
 
@@ -140,6 +141,7 @@ SHOP_APP_LABELS = [
     "purchase_orders",
     "pos",
     "stockfinder",  # Stockfinder integration
+    "webhooks",  # Outbound webhooks; FKs only within its own app
     "gas",  # Must come after debtors + stock_control + general_ledger (FK dependencies)
 ]
 
@@ -207,6 +209,10 @@ SECURE_HSTS_SECONDS = 0 if DEBUG else 31536000
 SECURE_HSTS_INCLUDE_SUBDOMAINS = not DEBUG
 SECURE_HSTS_PRELOAD = not DEBUG
 SECURE_SSL_REDIRECT = not DEBUG and not TESTING
+# Load balancer / container health probes talk plain HTTP inside the private
+# network; a 301 to https would make every probe "pass" without ever
+# reaching the checks.
+SECURE_REDIRECT_EXEMPT = [r"^health/$", r"^ready/$"]
 
 # Content-Security-Policy — the actual user-facing app is the separate
 # Next.js frontend (which has its own nonce-based CSP in
@@ -283,12 +289,23 @@ REST_FRAMEWORK = {
         "rest_framework.throttling.AnonRateThrottle",
         "rest_framework.throttling.UserRateThrottle",
     ),
+    # Overridable per environment (e.g. raise them on a load-test stack so
+    # the test measures the servers, not the throttle).
     "DEFAULT_THROTTLE_RATES": {
-        "anon": "100/hour",
-        "user": "1000/hour",
-        "login": "5/minute",
-        "public_read": "120/minute",
+        "anon": os.environ.get("THROTTLE_ANON_RATE", "100/hour"),
+        "user": os.environ.get("THROTTLE_USER_RATE", "1000/hour"),
+        "login": os.environ.get("THROTTLE_LOGIN_RATE", "5/minute"),
+        "public_read": os.environ.get("THROTTLE_PUBLIC_READ_RATE", "120/minute"),
     },
+    # How many trusted proxies (load balancers) sit in front of Django. DRF
+    # uses it to find the real client IP for rate limiting: it takes the
+    # address that many hops from the END of X-Forwarded-For, which a client
+    # can't forge. Left unset, DRF keys on the whole header, which the client
+    # controls - so the login limit could be dodged by sending a new fake
+    # X-Forwarded-For on every attempt. 1 = nginx only; 2 = cloud LB + nginx.
+    "NUM_PROXIES": (
+        int(os.environ["NUM_PROXIES"]) if os.environ.get("NUM_PROXIES") else None
+    ),
     "DEFAULT_SCHEMA_CLASS": "drf_spectacular.openapi.AutoSchema",
     # Custom exception handler for consistent error responses
     "EXCEPTION_HANDLER": "core.exception_handler.custom_exception_handler",
@@ -487,6 +504,12 @@ MEDIA_ROOT = os.path.join(BASE_DIR, "media")
 # to fail closed (StockFinderWebhookView rejects every request with 403).
 STOCKFINDER_WEBHOOK_SECRET = os.environ.get("STOCKFINDER_WEBHOOK_SECRET", "")
 
+# Outbound webhooks (apps/webhooks). Both are local-development escape
+# hatches and must stay off in production: they let a shop user point a
+# webhook at plain http or at private/internal addresses (SSRF).
+WEBHOOKS_ALLOW_HTTP = os.environ.get("WEBHOOKS_ALLOW_HTTP") == "1"
+WEBHOOKS_ALLOW_PRIVATE_HOSTS = os.environ.get("WEBHOOKS_ALLOW_PRIVATE_HOSTS") == "1"
+
 # Email Configuration
 # Default email backend - use 'console' for development, 'smtp' for production
 EMAIL_BACKEND = os.environ.get(
@@ -680,7 +703,11 @@ CELERY_TASK_SOFT_TIME_LIMIT = 25 * 60  # 25 minutes soft time limit
 CELERY_RESULT_EXPIRES = 3600  # 1 hour
 CELERY_WORKER_PREFETCH_MULTIPLIER = 4
 CELERY_WORKER_MAX_TASKS_PER_CHILD = 1000
-CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
+# Celery's built-in scheduler, driven by CELERY_BEAT_SCHEDULE below. This was
+# django_celery_beat's DatabaseScheduler, but that app was never in
+# INSTALLED_APPS, so `celery beat` crashed on start and no scheduled task
+# (day-end, month-end, backups) ever ran.
+CELERY_BEAT_SCHEDULER = "celery.beat:PersistentScheduler"
 
 # Resilience for acks_late tasks (see tenancy.tasks: setup_tenant_database_async,
 # complete_tenant_signup_async, setup_shop_schema_async). acks_late means a task
@@ -746,6 +773,41 @@ CELERY_BEAT_SCHEDULE = {
             hour=22, minute=0, month_of_year=12, day_of_month=31
         ),  # Dec 31 at 10 PM
     },
+}
+
+
+# Encryption key(s) for secrets stored in the database (EncryptedCharField,
+# tenancy/crypto.py). Comma-separated Fernet keys; the first encrypts, all are
+# tried when decrypting (for rotation). Empty = derived from SECRET_KEY (dev).
+# Losing this key makes the stored secrets in every backup unreadable - keep a
+# copy somewhere other than the server.
+FIELD_ENCRYPTION_KEYS = [
+    k.strip() for k in os.environ.get("FIELD_ENCRYPTION_KEYS", "").split(",") if k.strip()
+]
+
+# Backups (tenancy/backups.py, docs/BACKUPS.md)
+# BACKUP_DIR must be on a different disk/volume from the database, and
+# BACKUP_UPLOAD_COMMAND should copy each run off the server - a backup that
+# lives only next to the thing it backs up dies with it.
+BACKUP_ENABLED = os.environ.get("BACKUP_ENABLED", "true").lower() == "true"
+BACKUP_DIR = os.environ.get("BACKUP_DIR", os.path.join(BASE_DIR, "backups"))
+BACKUP_RETENTION_DAYS = int(os.environ.get("BACKUP_RETENTION_DAYS", "14"))
+BACKUP_MIN_KEEP = int(os.environ.get("BACKUP_MIN_KEEP", "3"))
+BACKUP_INCLUDE_MEDIA = os.environ.get("BACKUP_INCLUDE_MEDIA", "true").lower() == "true"
+BACKUP_TIMEOUT_SECONDS = int(os.environ.get("BACKUP_TIMEOUT_SECONDS", "3600"))
+BACKUP_PG_BIN_DIR = os.environ.get("BACKUP_PG_BIN_DIR", "")
+# e.g. "rclone copy {path} offsite:blueolive-backups/{name}"
+#      "aws s3 sync {path} s3://my-bucket/blueolive/{name}"
+BACKUP_UPLOAD_COMMAND = os.environ.get("BACKUP_UPLOAD_COMMAND", "")
+
+CELERY_BEAT_SCHEDULE["nightly-backup"] = {
+    "task": "tenancy.tasks.backup_all_databases",
+    # 02:00 - after day-end (23:59) has finished, before shops open.
+    "schedule": crontab(hour=int(os.environ.get("BACKUP_HOUR", "2")), minute=0),
+}
+CELERY_BEAT_SCHEDULE["weekly-backup-restore-test"] = {
+    "task": "tenancy.tasks.verify_latest_backup",
+    "schedule": crontab(hour=4, minute=0, day_of_week="sunday"),
 }
 
 

@@ -1356,9 +1356,7 @@ class RFC(TimeStampedModel):
             return
         if any(line.quantity_outstanding > 0 for line in lines):
             return
-        all_replaced = all(
-            (line.quantity_credited or 0) == 0 for line in lines
-        )
+        all_replaced = all((line.quantity_credited or 0) == 0 for line in lines)
         self.status = "RE" if all_replaced else "CR"
         self.date_returned = resolved_on or timezone.now().date()
         self.save(update_fields=["status", "date_returned", "updated_at"])
@@ -1397,7 +1395,9 @@ class RFCLineItem(TimeStampedModel):
         max_digits=10, decimal_places=2, default=0, help_text="Qty replaced by supplier"
     )
     replacement_reference = models.CharField(
-        max_length=20, blank=True, help_text="Supplier doc number of the last replacement"
+        max_length=20,
+        blank=True,
+        help_text="Supplier doc number of the last replacement",
     )
     replacement_date = models.DateField(null=True, blank=True)
 

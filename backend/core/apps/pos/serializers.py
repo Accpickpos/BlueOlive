@@ -38,6 +38,8 @@ from .models import (
     TransactionQuery,
 )
 from .price_validation_service import PriceValidationService
+from .services import stock_unit_cost
+from .tax import default_tax_code, vat_fraction_for_code
 
 logger = logging.getLogger(__name__)
 
@@ -341,7 +343,18 @@ class CashSaleCreateSerializer(serializers.ModelSerializer):
             "vat_number",
             "lines",
             "tenders",
+            "client_reference",
+            "captured_offline",
+            "offline_captured_at",
         ]
+        # The model's unique validators would reject a replayed sale with a
+        # 400; CashSaleViewSet.create checks client_reference first and
+        # returns the existing sale instead. sale_number uniqueness is
+        # enforced (with the offline fallback) in validate_sale_number.
+        extra_kwargs = {
+            "client_reference": {"validators": []},
+            "sale_number": {"validators": []},
+        }
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -355,12 +368,20 @@ class CashSaleCreateSerializer(serializers.ModelSerializer):
 
     def validate_sale_number(self, value):
         """Validate or generate sale number."""
+        import uuid
+
         if not value:
             # Generate a unique sale number
-            import uuid
-
             value = f"CS-{uuid.uuid4().hex[:8].upper()}"
         if CashSale.objects.filter(sale_number=value).exists():
+            # An offline till picks its own number so the printed slip
+            # matches the eventual record. The sale already happened, so a
+            # (very unlikely) collision must not block the sync — give it a
+            # fresh number; client_reference still ties it to the slip.
+            if self.initial_data.get("captured_offline"):
+                while CashSale.objects.filter(sale_number=value).exists():
+                    value = f"CS-{uuid.uuid4().hex[:8].upper()}"
+                return value
             raise serializers.ValidationError("Sale number already exists.")
         return value
 
@@ -402,9 +423,12 @@ class CashSaleCreateSerializer(serializers.ModelSerializer):
             quantity = line_data["quantity"]
             unit_price = line_data["unit_price"]
             discount_pct = line_data.get("discount_percentage", Decimal("0.00"))
-            tax_code = line_data.get("tax_code", 1)
-            cost_price = line_data.get("cost_price", Decimal("0.00"))
+            tax_code = line_data.get("tax_code")
+            if tax_code is None:
+                tax_code = line_data["tax_code"] = default_tax_code()
             stock_code = line_data.get("stock_code")
+            cost_price = line_data.get("cost_price") or stock_unit_cost(stock_code)
+            line_data["cost_price"] = cost_price
 
             # Validate price if stock code provided
             if stock_code:
@@ -451,7 +475,7 @@ class CashSaleCreateSerializer(serializers.ModelSerializer):
             line_total_before_vat = line_subtotal - discount_amount
 
             # Calculate VAT
-            vat_rate = Decimal("0.14") if tax_code == 1 else Decimal("0.00")
+            vat_rate = vat_fraction_for_code(tax_code)
             line_vat = line_total_before_vat * vat_rate
             line_total = line_total_before_vat + line_vat
 
@@ -609,7 +633,7 @@ class LaybyeCreateLineSerializer(serializers.Serializer):
     discount_percentage = serializers.DecimalField(
         max_digits=5, decimal_places=2, default=Decimal("0")
     )
-    tax_code = serializers.IntegerField(default=1)
+    tax_code = serializers.IntegerField(default=default_tax_code)
     cost_price = serializers.DecimalField(
         max_digits=12, decimal_places=2, default=Decimal("0")
     )
@@ -859,13 +883,18 @@ class QuotationCreateSerializer(serializers.ModelSerializer):
             quantity = line_data["quantity"]
             unit_price = line_data["unit_price"]
             discount_percentage = line_data.get("discount_percentage") or Decimal("0")
-            cost_price = line_data.get("cost_price") or Decimal("0")
-            tax_code = line_data.get("tax_code", 1)
+            cost_price = line_data.get("cost_price") or stock_unit_cost(
+                line_data.get("stock_code")
+            )
+            line_data["cost_price"] = cost_price
+            tax_code = line_data.get("tax_code")
+            if tax_code is None:
+                tax_code = line_data["tax_code"] = default_tax_code()
 
             gross_line = quantity * unit_price
             discount_amount = gross_line * discount_percentage / Decimal("100")
             line_subtotal = gross_line - discount_amount
-            vat_rate = Decimal("0.14") if tax_code == 1 else Decimal("0.00")
+            vat_rate = vat_fraction_for_code(tax_code)
             line_vat = line_subtotal * vat_rate
             line_total = line_subtotal + line_vat
 
@@ -1192,10 +1221,12 @@ class CreditNoteCreateSerializer(serializers.ModelSerializer):
 
             quantity = line_data["quantity"]
             unit_price = line_data["unit_price"]
-            tax_code = line_data.get("tax_code", 1)
+            tax_code = line_data.get("tax_code")
+            if tax_code is None:
+                tax_code = line_data["tax_code"] = default_tax_code()
 
             line_subtotal = quantity * unit_price
-            vat_rate = Decimal("0.14") if tax_code == 1 else Decimal("0.00")
+            vat_rate = vat_fraction_for_code(tax_code)
             line_vat = line_subtotal * vat_rate
             line_total = line_subtotal + line_vat
 
@@ -1293,10 +1324,12 @@ class CashReturnCreateSerializer(serializers.ModelSerializer):
 
             quantity = line_data["quantity"]
             unit_price = line_data["unit_price"]
-            tax_code = line_data.get("tax_code", 1)
+            tax_code = line_data.get("tax_code")
+            if tax_code is None:
+                tax_code = line_data["tax_code"] = default_tax_code()
 
             line_subtotal = quantity * unit_price
-            vat_rate = Decimal("0.14") if tax_code == 1 else Decimal("0.00")
+            vat_rate = vat_fraction_for_code(tax_code)
             line_vat = line_subtotal * vat_rate
             line_total = line_subtotal + line_vat
 

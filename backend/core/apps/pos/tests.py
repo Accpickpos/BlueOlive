@@ -6,7 +6,7 @@ Comprehensive test suite for POS models, services, and views.
 from datetime import date
 from decimal import Decimal
 
-from apps.settings.models import SalesArea, SalesDepartment
+from apps.settings.models import SalesArea, SalesDepartment, TaxCode
 from apps.stock_control.models import StockItem
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -45,7 +45,8 @@ class CalculationServiceTestCase(TestCase):
     """Test CalculationService methods."""
 
     def test_calculate_line_totals_basic(self):
-        """Test basic line total calculation."""
+        """VAT uses the rate set on the admin tax code, not a fixed 14%."""
+        TaxCode.objects.create(code=1, description="Standard", rate=Decimal("15.00"))
         result = CalculationService.calculate_line_totals(
             quantity=Decimal("10"),
             unit_price=Decimal("100.00"),
@@ -57,10 +58,35 @@ class CalculationServiceTestCase(TestCase):
         self.assertEqual(result["subtotal"], Decimal("1000.00"))
         self.assertEqual(result["discount_amount"], Decimal("100.00"))
         self.assertEqual(result["line_total_before_vat"], Decimal("900.00"))
-        self.assertEqual(result["vat_amount"], Decimal("126.00"))  # 900 * 0.14
-        self.assertEqual(result["line_total"], Decimal("1026.00"))
+        self.assertEqual(result["vat_amount"], Decimal("135.00"))  # 900 * 15%
+        self.assertEqual(result["line_total"], Decimal("1035.00"))
         self.assertEqual(result["line_cost"], Decimal("500.00"))
         self.assertEqual(result["line_profit"], Decimal("400.00"))
+
+    def test_rate_follows_admin_tax_code_changes(self):
+        tax = TaxCode.objects.create(
+            code=1, description="Standard", rate=Decimal("15.00")
+        )
+        TaxCode.objects.create(code=2, description="Zero rated", rate=Decimal("0.00"))
+
+        def vat(code):
+            return CalculationService.calculate_line_totals(
+                quantity=Decimal("1"), unit_price=Decimal("100.00"), tax_code=code
+            )["vat_amount"]
+
+        self.assertEqual(vat(1), Decimal("15.00"))
+        self.assertEqual(vat(2), Decimal("0.00"))
+        self.assertEqual(vat(0), Decimal("0.00"))  # 0 = no VAT
+
+        tax.rate = Decimal("16.00")
+        tax.save()
+        self.assertEqual(vat(1), Decimal("16.00"))
+
+    def test_unknown_tax_code_is_rejected(self):
+        with self.assertRaisesMessage(ValidationError, "Tax code 9 is not set up"):
+            CalculationService.calculate_line_totals(
+                quantity=Decimal("1"), unit_price=Decimal("100.00"), tax_code=9
+            )
 
     def test_calculate_line_totals_zero_quantity_fails(self):
         """Test that zero quantity raises error."""
@@ -420,6 +446,7 @@ class CashSaleCreateEndpointTestCase(TestCase):
     """
 
     def setUp(self):
+        TaxCode.objects.create(code=1, description="Standard", rate=Decimal("15.00"))
         self.user = User.objects.create_user(
             username="cashier-endpoint",
             password="testpass123",  # nosec B105 B106 - test fixture password
@@ -462,7 +489,9 @@ class CashSaleCreateEndpointTestCase(TestCase):
         return CashSaleViewSet.as_view({"post": "create"})(request)
 
     def test_create_posts_sale_and_reduces_stock(self):
-        response = self._post_sale(tenders=[{"tender_type": "CASH", "amount": "114.00"}])
+        response = self._post_sale(
+            tenders=[{"tender_type": "CASH", "amount": "114.00"}]
+        )
 
         self.assertEqual(response.status_code, 201, response.data)
         self.stock_item.refresh_from_db()

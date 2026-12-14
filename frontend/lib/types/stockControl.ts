@@ -23,6 +23,8 @@ export interface StockItem {
   };
   supplier_code?: string;
   tax_code: number | string;
+  /** Admin tax code number (TaxCode.code) for document lines; null when none is set. */
+  tax_code_number?: number | null;
   tax_code_detail?: {
     id: number;
     code: string;

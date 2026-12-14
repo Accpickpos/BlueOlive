@@ -39,15 +39,15 @@ jobs:
 
       - name: Run Black (check only)
         run: |
-          black --check --diff backend/core --extend-exclude=migrations,__pycache__
+          black --check --diff backend/core --extend-exclude='/(migrations|__pycache__)/'
 
       - name: Run isort (check only)
         run: |
-          isort --check-only --diff --profile black backend/core --extend-skip=migrations,__pycache__
+          isort --check-only --diff --profile black backend/core --extend-skip migrations --extend-skip __pycache__
 
       - name: Run flake8
         run: |
-          flake8 backend/core --max-line-length=120 --extend-ignore=E501,F401,E203 --exclude=migrations,__pycache__,"$null"
+          flake8 backend/core --max-line-length=120 --extend-ignore=E501,F401,E203 --exclude=migrations,__pycache__
 
       - name: Run Bandit security scan
         run: |

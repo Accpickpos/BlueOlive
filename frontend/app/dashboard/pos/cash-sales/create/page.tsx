@@ -2,16 +2,55 @@
 
 import { useState, useEffect } from 'react';
 import { useAuth } from '@/lib/useAuth';
-import { usePOSAPI, LineItem, TenderData, CashSaleCreateData } from '@/lib/posApi';
+import { LineItem, TenderData, CashSaleCreateData } from '@/lib/posApi';
+import { submitCashSale } from '@/lib/offline/sync';
+import type { QueuedSale } from '@/lib/offline/saleQueue';
+import { printCashSale } from '@/lib/printUtils';
 import { useRouter } from 'next/navigation';
 import { useQueryClient } from '@tanstack/react-query';
 import { StockItemPicker, GPBadge } from '@/components/pos';
 import { toLocalISODate } from '@/lib/localDate';
+import { CloudOff } from 'lucide-react';
+import {
+  DEFAULT_TAX,
+  NO_VAT_CODE,
+  resolveTaxCode,
+  taxCodeLabel,
+  useTaxCodes,
+  vatFractionFor,
+  type PosTaxCode,
+} from '@/lib/taxCodes';
+
+// After a reload during an outage the profile request fails and `user` is
+// null; queued sales should still be credited to the cashier on this till.
+const LAST_CASHIER_KEY = 'pos.lastCashierId';
+
+/** Line amounts, with VAT at the rate set on the line's admin tax code. */
+function lineAmounts(item: LineItem, codes: PosTaxCode[], defaultCode: number) {
+  const lineAmount = item.quantity * item.unit_price;
+  const discount = (lineAmount * (item.discount_percentage || 0)) / 100;
+  const taxableAmount = lineAmount - discount;
+  const tax = taxableAmount * vatFractionFor(codes, resolveTaxCode(item.tax_code, defaultCode));
+  return { taxableAmount, tax, lineTotal: taxableAmount + tax };
+}
+
 export default function CreateCashSale() {
   const { user } = useAuth();
   const router = useRouter();
   const queryClient = useQueryClient();
-  const posAPI = usePOSAPI(user?.tenant?.slug);
+  const { codes: taxCodes, defaultCode, error: taxCodesError } = useTaxCodes();
+
+  useEffect(() => {
+    if (!user?.id) return;
+    try {
+      localStorage.setItem(LAST_CASHIER_KEY, String(user.id));
+    } catch {
+      // Storage blocked — the server falls back to the syncing user.
+    }
+  }, [user?.id]);
+
+  // Set when a sale was saved on this device instead of reaching the server.
+  const [offlineSale, setOfflineSale] = useState<{ queued: QueuedSale; change: number } | null>(null);
 
   const [formData, setFormData] = useState({
     sale_date: toLocalISODate(),
@@ -25,11 +64,11 @@ export default function CreateCashSale() {
       quantity: 1,
       unit_price: 0,
       discount_percentage: 0,
-      tax_code: 1, // STANDARD - 14% VAT
+      tax_code: DEFAULT_TAX, // admin default tax code
     },
   ]);
 
-  // Track cost prices for GP calculation (not sent to backend)
+  // Track cost prices for the GP badge (lines also carry cost_price to the backend)
   const [costPrices, setCostPrices] = useState<{ [key: number]: number }>({});
 
   // amountText holds what the user is typing so the field can be empty
@@ -55,11 +94,7 @@ export default function CreateCashSale() {
   useEffect(() => {
     const newTotals = lineItems.reduce(
       (acc, item) => {
-        const lineAmount = item.quantity * item.unit_price;
-        const discount = (lineAmount * (item.discount_percentage || 0)) / 100;
-        const taxableAmount = lineAmount - discount;
-        const taxRate = item.tax_code === 0 ? 0 : item.tax_code === 1 ? 0.14 : 0;
-        const tax = taxableAmount * taxRate;
+        const { taxableAmount, tax } = lineAmounts(item, taxCodes, defaultCode);
 
         return {
           subtotal: acc.subtotal + taxableAmount,
@@ -76,7 +111,7 @@ export default function CreateCashSale() {
     const tenderTotal = tenders.reduce((sum, t) => sum + (t.amount || 0), 0);
     // Round to cents so float noise (e.g. 5641.969999) doesn't skew the result
     setChange(Math.round((tenderTotal - newTotals.total) * 100) / 100);
-  }, [lineItems, tenders]);
+  }, [lineItems, tenders, taxCodes, defaultCode]);
 
   const addLineItem = () => {
     setLineItems([
@@ -87,7 +122,7 @@ export default function CreateCashSale() {
         quantity: 1,
         unit_price: 0,
         discount_percentage: 0,
-        tax_code: 1, // STANDARD - 14% VAT
+        tax_code: DEFAULT_TAX, // admin default tax code
       },
     ]);
   };
@@ -131,6 +166,15 @@ export default function CreateCashSale() {
       return;
     }
 
+    if (taxCodes.length === 0) {
+      setError(
+        taxCodesError
+          ? 'Tax codes could not be loaded, so VAT cannot be worked out. Check the connection and try again.'
+          : 'No tax codes are set up. Add them under Admin > Settings > Tax Codes.'
+      );
+      return;
+    }
+
     if (tenders.some((t) => !t.tender_type || !t.amount)) {
       setError('All tenders must have type and amount');
       return;
@@ -147,15 +191,26 @@ export default function CreateCashSale() {
 
       const saleData: CashSaleCreateData = {
         sale_date: formData.sale_date,
-        lines: lineItems,
+        lines: lineItems.map((l) => ({ ...l, tax_code: resolveTaxCode(l.tax_code, defaultCode) })),
         tenders: tenders.map(({ amountText, ...t }) => t),
         notes: formData.notes,
       };
 
-      console.log('Submitting Cash Sale data:', JSON.stringify(saleData, null, 2));
-      
-      const result = await posAPI.createCashSale(saleData);
-      console.log('Cash Sale created, result:', result);
+      let cashierId = user?.id;
+      if (!cashierId) {
+        try {
+          cashierId = Number(localStorage.getItem(LAST_CASHIER_KEY)) || undefined;
+        } catch {
+          cashierId = undefined;
+        }
+      }
+
+      const outcome = await submitCashSale(saleData, { cashierId, total: totals.total });
+      if (outcome.mode === 'offline') {
+        setOfflineSale({ queued: outcome.queued, change });
+        return;
+      }
+      const result = outcome.sale;
 
       // The sale is posted on create, so stock on hand just changed —
       // refresh any cached stock views immediately instead of waiting for
@@ -179,6 +234,80 @@ export default function CreateCashSale() {
       setLoading(false);
     }
   };
+
+  const startNewSale = () => {
+    setOfflineSale(null);
+    setFormData({ sale_date: toLocalISODate(), notes: '' });
+    setLineItems([
+      { stock_code: '', description: '', quantity: 1, unit_price: 0, discount_percentage: 0, tax_code: DEFAULT_TAX },
+    ]);
+    setCostPrices({});
+    setTenders([{ tender_type: 'CASH', amount: 0, amountText: '' }]);
+    setError(null);
+  };
+
+  if (offlineSale) {
+    const { queued, change: changeDue } = offlineSale;
+    const saleLines = queued.payload.lines as LineItem[];
+    const subtotal = saleLines.reduce((sum, l) => {
+      const amount = l.quantity * l.unit_price;
+      return sum + amount - (amount * (l.discount_percentage || 0)) / 100;
+    }, 0);
+    return (
+      <div className="min-h-screen bg-gray-50 p-8">
+        <div className="max-w-xl mx-auto bg-white rounded-lg shadow p-6 space-y-4">
+          <div className="flex items-center gap-2 text-amber-800">
+            <CloudOff className="h-5 w-5" />
+            <h1 className="text-xl font-bold">Sale saved on this device</h1>
+          </div>
+          <p className="text-sm text-gray-600">
+            The server couldn&apos;t be reached, so this sale was stored on this till. It will be
+            sent automatically when the connection is back, with the same sale number.
+          </p>
+          <dl className="grid grid-cols-2 gap-y-2 text-sm">
+            <dt className="text-gray-500">Sale number</dt>
+            <dd className="font-mono font-semibold text-right">{queued.sale_number}</dd>
+            <dt className="text-gray-500">Total</dt>
+            <dd className="font-semibold text-right">R{queued.total.toFixed(2)}</dd>
+            <dt className="text-gray-500">Change</dt>
+            <dd className="font-semibold text-right text-green-700">R{changeDue.toFixed(2)}</dd>
+          </dl>
+          <div className="flex gap-3 pt-2">
+            <button
+              type="button"
+              onClick={() =>
+                printCashSale({
+                  sale_number: queued.sale_number,
+                  sale_date: queued.payload.sale_date,
+                  lines: saleLines.map((l) => ({
+                    stock_code: l.stock_code,
+                    description: l.description,
+                    quantity: l.quantity,
+                    unit_price: l.unit_price,
+                    discount_percentage: l.discount_percentage ?? 0,
+                    line_total: Math.round(lineAmounts(l, taxCodes, defaultCode).lineTotal * 100) / 100,
+                  })),
+                  subtotal: Math.round(subtotal * 100) / 100,
+                  vat_amount: Math.round((queued.total - subtotal) * 100) / 100,
+                  total_amount: queued.total,
+                })
+              }
+              className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm font-medium"
+            >
+              Print slip
+            </button>
+            <button
+              type="button"
+              onClick={startNewSale}
+              className="bg-green-600 hover:bg-green-700 text-white px-4 py-2 rounded-lg text-sm font-medium"
+            >
+              New sale
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-gray-50 p-8">
@@ -242,12 +371,7 @@ export default function CreateCashSale() {
                 </thead>
                 <tbody className="divide-y">
                   {lineItems.map((item, index) => {
-                    const lineAmount = item.quantity * item.unit_price;
-                    const discount = (lineAmount * (item.discount_percentage || 0)) / 100;
-                    const taxableAmount = lineAmount - discount;
-                    const taxRate = item.tax_code === 0 ? 0 : item.tax_code === 1 ? 0.14 : 0;
-                    const tax = taxableAmount * taxRate;
-                    const lineTotal = taxableAmount + tax;
+                    const { lineTotal } = lineAmounts(item, taxCodes, defaultCode);
                     const costPrice = Number(costPrices[index]) || 0;
 
                     return (
@@ -265,7 +389,10 @@ export default function CreateCashSale() {
                                 stock_code: stockItem.stock_code,  // Use 'stock_code' for backend
                                 description: stockItem.description,
                                 unit_price: stockItem.selling_price,
-                                tax_code: stockItem.tax_code === 'ZERO' ? 0 : stockItem.tax_code === 'REDUCED' ? 2 : 1,
+                                tax_code: stockItem.tax_code_number ?? defaultCode,
+                                // Sent so the line's profit is right (the server
+                                // also falls back to the item's cost).
+                                cost_price: stockItem.cost_price,
                               };
                               setLineItems(updatedItems);
                               
@@ -326,14 +453,18 @@ export default function CreateCashSale() {
                         </td>
                         <td className="px-2 py-2">
                           <select
-                            value={item.tax_code}
+                            value={resolveTaxCode(item.tax_code, defaultCode)}
                             onChange={(e) =>
                               updateLineItem(index, 'tax_code', Number(e.target.value))
                             }
                             className="w-full px-2 py-1 border rounded text-sm"
                           >
-                            <option value={0}>Zero-rated (0%)</option>
-                            <option value={1}>Standard (14%)</option>
+                            {taxCodes.map((c) => (
+                              <option key={c.code} value={c.code}>
+                                {taxCodeLabel(c)}
+                              </option>
+                            ))}
+                            <option value={NO_VAT_CODE}>No VAT</option>
                           </select>
                         </td>
                         <td className="px-2 py-2 text-right">

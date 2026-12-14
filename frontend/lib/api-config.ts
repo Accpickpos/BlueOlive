@@ -367,6 +367,8 @@ export const ENDPOINTS = {
     INCOME_CATEGORIES: `${API_V1_BASE}/settings/income-categories/`,
     EXPENSE_CATEGORIES: `${API_V1_BASE}/settings/expense-categories/`,
     TAX_CODES: `${API_V1_BASE}/settings/tax-codes/`,
+    /** Active tax codes and rates, readable by any signed-in user (no Settings access needed). */
+    TAX_RATES: `${API_V1_BASE}/settings/tax-rates/`,
     COSTING_CATEGORIES: `${API_V1_BASE}/settings/costing-categories/`,
     PAYMENT_METHODS: `${API_V1_BASE}/settings/payment-methods/`,
     CREDIT_TERMS: `${API_V1_BASE}/settings/credit-terms/`,

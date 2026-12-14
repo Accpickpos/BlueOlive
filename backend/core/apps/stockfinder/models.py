@@ -13,8 +13,13 @@ class StockFinderConfig(TimeStampedModel):
     per-shop configuration values once the addon is enabled.
     """
 
-    name = models.CharField(max_length=100, help_text="Label for this configuration")
-    base_url = models.URLField(help_text="Stockfinder API base URL")
+    name = models.CharField(
+        max_length=100, default="Stockfinder", help_text="Label for this configuration"
+    )
+    base_url = models.URLField(
+        blank=True,
+        help_text="Stockfinder API base URL (only for the older webhook setup)",
+    )
     api_key = EncryptedCharField(max_length=255, blank=True)
     api_secret = EncryptedCharField(max_length=255, blank=True)
     fitment_center_code = models.CharField(
@@ -38,6 +43,47 @@ class StockFinderConfig(TimeStampedModel):
         max_length=255,
         blank=True,
         help_text="Per-shop HMAC secret Stockfinder signs webhook payloads with",
+    )
+
+    # --- Connection key (Stockfinder -> BlueOlive API) -------------------
+    # The shop generates one key and gives it to Stockfinder; that's the whole
+    # connection. Only a SHA-256 hash is stored, so the key is shown once.
+    # The key embeds the shop id (sfk_<shop id>_<random>) so a request needs
+    # nothing else to reach the right shop - see external_api.py.
+    connection_key_hash = models.CharField(
+        max_length=64, blank=True, db_index=True, editable=False
+    )
+    connection_key_prefix = models.CharField(max_length=24, blank=True)
+    connection_key_created_at = models.DateTimeField(null=True, blank=True)
+    last_inbound_at = models.DateTimeField(
+        null=True, blank=True, help_text="Last time Stockfinder called this shop"
+    )
+
+    # --- What to do automatically when Stockfinder sends an order --------
+    SALES_ORDER_ACTIONS = [
+        ("none", "Just record it (create documents by hand)"),
+        ("job_card", "Create a job card"),
+        ("invoice", "Create a job card and invoice it"),
+    ]
+    PURCHASE_ORDER_ACTIONS = [
+        ("none", "Just record it (create the PO by hand)"),
+        ("purchase_order", "Create a purchase order"),
+    ]
+    sales_order_action = models.CharField(
+        max_length=20, choices=SALES_ORDER_ACTIONS, default="job_card"
+    )
+    purchase_order_action = models.CharField(
+        max_length=20, choices=PURCHASE_ORDER_ACTIONS, default="purchase_order"
+    )
+    debtor_account = models.CharField(
+        max_length=20,
+        blank=True,
+        help_text="Debtor account number Stockfinder invoices are charged to",
+    )
+    supplier_number = models.CharField(
+        max_length=20,
+        blank=True,
+        help_text="Creditor (supplier) number Stockfinder purchase orders are placed with",
     )
 
     class Meta:

@@ -312,7 +312,10 @@ class Debtor(TimeStampedModel):
         null=True, blank=True, db_index=True, help_text="Salesman (user id)"
     )
     salesman_name = models.CharField(
-        max_length=150, blank=True, default="", help_text="Salesman name at time of allocation"
+        max_length=150,
+        blank=True,
+        default="",
+        help_text="Salesman name at time of allocation",
     )
 
     class Meta:

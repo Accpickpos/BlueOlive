@@ -113,7 +113,9 @@ def weekly_age_analysis(
     }
 
     rows = []
-    totals = {key: ZERO for key in ["total_due", "week1", "week2", "week3", "week4", "older"]}
+    totals = {
+        key: ZERO for key in ["total_due", "week1", "week2", "week3", "week4", "older"]
+    }
 
     for debtor in _sort_debtors(debtors, sort):
         act = activity.get(debtor.pk, {})
@@ -154,7 +156,10 @@ def weekly_age_analysis(
 
     return {
         "as_of": as_of,
-        "weeks": [{"label": f"Week {i}", "start": s, "end": e} for i, (s, e) in enumerate(week_ranges, start=1)],
+        "weeks": [
+            {"label": f"Week {i}", "start": s, "end": e}
+            for i, (s, e) in enumerate(week_ranges, start=1)
+        ],
         "rows": rows,
         "totals": totals,
         "count": len(rows),
@@ -192,7 +197,11 @@ def salesmen_for_debtors(debtors):
 
     numbers = sorted(set(names) | set(counts))
     return [
-        {"number": n, "name": names.get(n, f"Salesman {n}"), "accounts": counts.get(n, 0)}
+        {
+            "number": n,
+            "name": names.get(n, f"Salesman {n}"),
+            "accounts": counts.get(n, 0),
+        }
         for n in numbers
     ]
 
@@ -225,7 +234,9 @@ def salesman_users(debtors, request_user):
     ]
 
 
-def monthly_age_analysis(debtors, sort="alpha", skip_zero=False, salesman=None, salesman_user=None):
+def monthly_age_analysis(
+    debtors, sort="alpha", skip_zero=False, salesman=None, salesman_user=None
+):
     """
     Monthly age analysis from the stored ageing buckets (Current, 30 .. 180
     days), per account.
@@ -305,7 +316,9 @@ def control_enquiry(debtors, start_date=None, end_date=None):
     def signed_sum(qs):
         agg = qs.aggregate(
             debit=Sum(Abs("total_amount"), filter=Q(transaction_type__in=DEBIT_TYPES)),
-            credit=Sum(Abs("total_amount"), filter=Q(transaction_type__in=CREDIT_TYPES)),
+            credit=Sum(
+                Abs("total_amount"), filter=Q(transaction_type__in=CREDIT_TYPES)
+            ),
         )
         return (agg["debit"] or ZERO) - (agg["credit"] or ZERO)
 
@@ -313,9 +326,13 @@ def control_enquiry(debtors, start_date=None, end_date=None):
     for debtor in debtors:
         current_total += debtor.total_balance
 
-    opening_balance = current_total - signed_sum(txns.filter(transaction_date__gte=start_date))
+    opening_balance = current_total - signed_sum(
+        txns.filter(transaction_date__gte=start_date)
+    )
 
-    period = txns.filter(transaction_date__gte=start_date, transaction_date__lte=end_date)
+    period = txns.filter(
+        transaction_date__gte=start_date, transaction_date__lte=end_date
+    )
 
     def line(types):
         agg = period.filter(transaction_type__in=types).aggregate(
@@ -330,31 +347,75 @@ def control_enquiry(debtors, start_date=None, end_date=None):
     credit_j_total, credit_j_n = line(["JC"])
     interest_total, interest_n = line(["INT"])
 
-    disc = period.filter(transaction_type__in=["PM", "RCP"], settlement_discount__gt=0).aggregate(
-        total=Sum("settlement_discount"), entries=Count("id")
-    )
+    disc = period.filter(
+        transaction_type__in=["PM", "RCP"], settlement_discount__gt=0
+    ).aggregate(total=Sum("settlement_discount"), entries=Count("id"))
     discount_total = disc["total"] or ZERO
     discount_n = disc["entries"]
     payments_total = receipts_total - discount_total
 
     lines = [
-        {"key": "invoices", "label": "Invoices", "sign": 1, "total": invoices_total, "entries": invoices_n},
-        {"key": "credit_notes", "label": "Credit Notes", "sign": -1, "total": credits_total, "entries": credits_n},
-        {"key": "payments", "label": "Payments", "sign": -1, "total": payments_total, "entries": receipts_n},
-        {"key": "settlement_discount", "label": "Settlement Discount", "sign": -1, "total": discount_total, "entries": discount_n},
-        {"key": "debit_journals", "label": "Debit Journals", "sign": 1, "total": debit_j_total, "entries": debit_j_n},
-        {"key": "credit_journals", "label": "Credit Journals", "sign": -1, "total": credit_j_total, "entries": credit_j_n},
-        {"key": "interest", "label": "Interest Charged", "sign": 1, "total": interest_total, "entries": interest_n},
+        {
+            "key": "invoices",
+            "label": "Invoices",
+            "sign": 1,
+            "total": invoices_total,
+            "entries": invoices_n,
+        },
+        {
+            "key": "credit_notes",
+            "label": "Credit Notes",
+            "sign": -1,
+            "total": credits_total,
+            "entries": credits_n,
+        },
+        {
+            "key": "payments",
+            "label": "Payments",
+            "sign": -1,
+            "total": payments_total,
+            "entries": receipts_n,
+        },
+        {
+            "key": "settlement_discount",
+            "label": "Settlement Discount",
+            "sign": -1,
+            "total": discount_total,
+            "entries": discount_n,
+        },
+        {
+            "key": "debit_journals",
+            "label": "Debit Journals",
+            "sign": 1,
+            "total": debit_j_total,
+            "entries": debit_j_n,
+        },
+        {
+            "key": "credit_journals",
+            "label": "Credit Journals",
+            "sign": -1,
+            "total": credit_j_total,
+            "entries": credit_j_n,
+        },
+        {
+            "key": "interest",
+            "label": "Interest Charged",
+            "sign": 1,
+            "total": interest_total,
+            "entries": interest_n,
+        },
     ]
 
-    net_movement = sum((l["sign"] * l["total"] for l in lines), ZERO)
+    net_movement = sum((ln["sign"] * ln["total"] for ln in lines), ZERO)
 
     return {
         "start_date": start_date,
         "end_date": end_date,
         "opening_balance": opening_balance,
         "lines": lines,
-        "total_entries": sum(l["entries"] for l in lines if l["key"] != "settlement_discount"),
+        "total_entries": sum(
+            ln["entries"] for ln in lines if ln["key"] != "settlement_discount"
+        ),
         "net_movement": net_movement,
         "closing_balance": opening_balance + net_movement,
     }
@@ -371,7 +432,9 @@ def _performance_totals(rows):
     return totals
 
 
-def top_accounts_report(debtors, by_salesman=False, skip_no_sales=True, salesman=None, salesman_user=None):
+def top_accounts_report(
+    debtors, by_salesman=False, skip_no_sales=True, salesman=None, salesman_user=None
+):
     """
     Debtors Account Performance (Top Accounts): every account ranked by
     sales for the year, with sales and profit for the month and the year.
@@ -413,7 +476,9 @@ def top_accounts_report(debtors, by_salesman=False, skip_no_sales=True, salesman
             row["salesman"] = d.salesman_name or f"User {d.salesman_user_id}"
         elif d.darea is not None:
             row["salesman_key"] = f"a:{d.darea}"
-            row["salesman"] = f"{d.darea} – {area_names.get(d.darea, f'Salesman {d.darea}')}"
+            row["salesman"] = (
+                f"{d.darea} – {area_names.get(d.darea, f'Salesman {d.darea}')}"
+            )
         else:
             row["salesman_key"] = ""
             row["salesman"] = "Unallocated"
@@ -440,12 +505,20 @@ def top_accounts_report(debtors, by_salesman=False, skip_no_sales=True, salesman
                 }
             )
         # Biggest salesman first; Unallocated always last.
-        groups.sort(key=lambda g: (g["key"] == "", -g["totals"]["sales_ytd"], g["salesman"]))
+        groups.sort(
+            key=lambda g: (g["key"] == "", -g["totals"]["sales_ytd"], g["salesman"])
+        )
     else:
         for i, row in enumerate(rows, start=1):
             row["rank"] = i
         groups.append(
-            {"key": "all", "salesman": None, "rows": rows, "totals": _performance_totals(rows), "count": len(rows)}
+            {
+                "key": "all",
+                "salesman": None,
+                "rows": rows,
+                "totals": _performance_totals(rows),
+                "count": len(rows),
+            }
         )
 
     return {
@@ -462,7 +535,10 @@ ADDRESS_CHOICES = ("postal", "delivery", "both", "none")
 def _salesman_of(debtor, area_names):
     """(group key, label) for a debtor's salesman: user, else DAREA, else Unallocated."""
     if debtor.salesman_user_id:
-        return f"u:{debtor.salesman_user_id}", debtor.salesman_name or f"User {debtor.salesman_user_id}"
+        return (
+            f"u:{debtor.salesman_user_id}",
+            debtor.salesman_name or f"User {debtor.salesman_user_id}",
+        )
     if debtor.darea is not None:
         name = area_names.get(debtor.darea, f"Salesman {debtor.darea}")
         return f"a:{debtor.darea}", f"{debtor.darea} – {name}"
@@ -524,10 +600,15 @@ def account_details_report(
             "salesman": label,
         }
         if show_postal:
-            row["postal_address"] = _lines(d.address_line1, d.address_line2, d.address_line3, d.postal_code)
+            row["postal_address"] = _lines(
+                d.address_line1, d.address_line2, d.address_line3, d.postal_code
+            )
         if show_delivery:
             row["delivery_address"] = _lines(
-                d.delivery_address1, d.delivery_address2, d.delivery_address3, d.delivery_address4
+                d.delivery_address1,
+                d.delivery_address2,
+                d.delivery_address3,
+                d.delivery_address4,
             )
         if include_credit_limit:
             row["credit_limit"] = d.dclimit
@@ -577,7 +658,9 @@ def account_details_report(
     }
 
 
-def address_labels(debtors, sort="alpha", salesman_keys=None, start_dno=None, stop_dno=None):
+def address_labels(
+    debtors, sort="alpha", salesman_keys=None, start_dno=None, stop_dno=None
+):
     """
     Postal address labels for active accounts.
 
@@ -613,18 +696,38 @@ def address_labels(debtors, sort="alpha", salesman_keys=None, start_dno=None, st
             "dno": d.dno,
             "name": d.dname,
             "contact": d.dcontact,
-            "lines": _lines(d.address_line1, d.address_line2, d.address_line3, d.postal_code),
+            "lines": _lines(
+                d.address_line1, d.address_line2, d.address_line3, d.postal_code
+            ),
         }
         for d in ordered[first : last + 1]
     ]
 
 
 # Age in days of each stored ageing bucket.
-BUCKET_AGES = [("dcrnt", 0), ("d30", 30), ("d60", 60), ("d90", 90), ("d120", 120), ("d150", 150), ("d180", 180)]
-BUCKET_LABELS = {0: "Current", 30: "30 days", 60: "60 days", 90: "90 days", 120: "120 days", 150: "150 days", 180: "180+ days"}
+BUCKET_AGES = [
+    ("dcrnt", 0),
+    ("d30", 30),
+    ("d60", 60),
+    ("d90", 90),
+    ("d120", 120),
+    ("d150", 150),
+    ("d180", 180),
+]
+BUCKET_LABELS = {
+    0: "Current",
+    30: "30 days",
+    60: "60 days",
+    90: "90 days",
+    120: "120 days",
+    150: "150 days",
+    180: "180+ days",
+}
 
 
-def credit_limit_warning(debtors, basis="limit", sort="alpha", salesman=None, salesman_user=None):
+def credit_limit_warning(
+    debtors, basis="limit", sort="alpha", salesman=None, salesman_user=None
+):
     """
     Accounts needing attention, on one of two bases:
 
@@ -663,7 +766,11 @@ def credit_limit_warning(debtors, basis="limit", sort="alpha", salesman=None, sa
                 continue
             row["over_by"] = balance - d.dclimit
         else:
-            overdue = [(age, getattr(d, f)) for f, age in BUCKET_AGES if age > d.terms and getattr(d, f) > 0]
+            overdue = [
+                (age, getattr(d, f))
+                for f, age in BUCKET_AGES
+                if age > d.terms and getattr(d, f) > 0
+            ]
             amount = sum((v for _, v in overdue), ZERO)
             if amount <= 0:
                 continue

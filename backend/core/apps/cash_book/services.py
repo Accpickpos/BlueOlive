@@ -10,7 +10,6 @@ from datetime import date, datetime
 from decimal import Decimal
 from typing import Dict, Optional, Tuple
 
-from django.conf import settings
 from django.db import transaction as db_transaction
 from django.db.models import Sum
 from django.utils import timezone
@@ -53,8 +52,10 @@ class VATService:
 
     @staticmethod
     def get_vat_rate():
-        """Get current VAT rate from settings"""
-        return Decimal(str(getattr(settings, "ACCPICK_VAT_RATE", "0.14")))
+        """The base tax code's VAT rate from Admin > Settings > Tax Codes."""
+        from apps.settings.tax import default_vat_fraction
+
+        return default_vat_fraction()
 
     @staticmethod
     def calculate_vat(amount: Decimal, tax_code: int, is_inclusive: bool) -> Decimal:
@@ -65,7 +66,7 @@ class VATService:
 
         Args:
             amount: Transaction amount
-            tax_code: 1 for VAT applicable (14%), 2 for no VAT (0%)
+            tax_code: admin tax code number (rate from Settings > Tax Codes)
             is_inclusive: True if amount includes VAT, False if exclusive
 
         Returns:

@@ -22,29 +22,54 @@ class DepartmentAnalysisTests(TestCase):
         cls.paint = SalesDepartment.objects.create(number=9, name="Paint")
         SalesDepartment.objects.create(number=12, name="Garden")  # never sold
         cls.hammer = StockItem.objects.create(
-            stock_code="HAM001", description="Hammer", department=cls.hardware, tax_code=tax, cost_price=D("60")
+            stock_code="HAM001",
+            description="Hammer",
+            department=cls.hardware,
+            tax_code=tax,
+            cost_price=D("60"),
         )
         cls.brush = StockItem.objects.create(
-            stock_code="BR001", description="Brush", department=cls.paint, tax_code=tax, cost_price=D("5")
+            stock_code="BR001",
+            description="Brush",
+            department=cls.paint,
+            tax_code=tax,
+            cost_price=D("5"),
         )
         cls.debtor = Debtor.objects.create(dno=81001, dname="Builder")
         cls.other = Debtor.objects.create(dno=81002, dname="Painter")
 
         # Account: invoice for 2 hammers (200 excl, cost 120) on 10 March.
         inv = Invoice.objects.create(
-            invoice_number="INV-1", invoice_date=date(2026, 3, 10), debtor=cls.debtor, status="POSTED", is_posted=True
+            invoice_number="INV-1",
+            invoice_date=date(2026, 3, 10),
+            debtor=cls.debtor,
+            status="POSTED",
+            is_posted=True,
         )
         InvoiceLine.objects.create(
-            invoice=inv, line_number=1, stock_code="HAM001", description="Hammer",
-            quantity=D("2"), unit_price=D("100"), cost_price=D("60"), vat_rate=D("15"),
+            invoice=inv,
+            line_number=1,
+            stock_code="HAM001",
+            description="Hammer",
+            quantity=D("2"),
+            unit_price=D("100"),
+            cost_price=D("60"),
+            vat_rate=D("15"),
         )
 
         def move(item, kind, qty, value, cost, when, ref, debtor=None):
             out = kind == "SALE"
             StockTransaction.objects.create(
-                stock_item=item, transaction_type=kind, transaction_date=when, comments=ref,
-                quantity_out=qty if out else 0, quantity_in=0 if out else qty,
-                value=value, unit_cost=cost, department=item.department, debtor=debtor,
+                stock_item=item,
+                transaction_type=kind,
+                transaction_date=when,
+                comments=ref,
+                quantity_out=qty if out else 0,
+                quantity_in=0 if out else qty,
+                value=value,
+                unit_cost=cost,
+                department=item.department,
+                debtor=debtor,
             )
 
         # Cash: 4 brushes (40 excl, cost 20) and a 1-hammer cash sale (100, cost 60).
@@ -52,19 +77,35 @@ class DepartmentAnalysisTests(TestCase):
         move(cls.hammer, "SALE", D("1"), D("100"), D("60"), date(2026, 3, 13), "CS-2")
         # Account credit note: 1 brush back (10 excl) for the painter.
         CreditNote.objects.create(
-            credit_number="CN-1", credit_date=date(2026, 3, 14), debtor_account="81002",
-            refund_type="ACCOUNT", is_posted=True,
+            credit_number="CN-1",
+            credit_date=date(2026, 3, 14),
+            debtor_account="81002",
+            refund_type="ACCOUNT",
+            is_posted=True,
         )
-        move(cls.brush, "SALE_RETURN", D("1"), D("10"), D("5"), date(2026, 3, 14), "CN-1")
+        move(
+            cls.brush, "SALE_RETURN", D("1"), D("10"), D("5"), date(2026, 3, 14), "CN-1"
+        )
         # February cash sale (only in YTD).
         move(cls.brush, "SALE", D("2"), D("20"), D("5"), date(2026, 2, 5), "CS-0")
 
     def test_lines_split_cash_and_account(self):
         lines = da.sales_lines(date(2026, 3, 1), REPORT_DATE)
         kinds = sorted((ln["doc"], ln["kind"]) for ln in lines)
-        self.assertEqual(kinds, [("CN-1", "account"), ("CS-1", "cash"), ("CS-2", "cash"), ("INV-1", "account")])
+        self.assertEqual(
+            kinds,
+            [
+                ("CN-1", "account"),
+                ("CS-1", "cash"),
+                ("CS-2", "cash"),
+                ("INV-1", "account"),
+            ],
+        )
         cn = next(ln for ln in lines if ln["doc"] == "CN-1")
-        self.assertEqual((cn["qty"], cn["value"], cn["customer"]), (D("-1"), D("-10"), "81002 Painter"))
+        self.assertEqual(
+            (cn["qty"], cn["value"], cn["customer"]),
+            (D("-1"), D("-10"), "81002 Painter"),
+        )
 
     def test_current(self):
         data = da.current_report(REPORT_DATE, include_vat=True)
@@ -104,31 +145,57 @@ class DepartmentAnalysisTests(TestCase):
         self.assertEqual(paint["rows"][0]["value"], D("30"))
 
         only_builder = da.detailed_report(REPORT_DATE, debtor_id=self.debtor.id)
-        self.assertEqual([r["doc"] for d in only_builder["departments"] for r in d["rows"]], ["INV-1"])
+        self.assertEqual(
+            [r["doc"] for d in only_builder["departments"] for r in d["rows"]],
+            ["INV-1"],
+        )
 
     def test_cash_account(self):
         data = da.cash_account_report(date(2026, 3, 1), REPORT_DATE, include_qty=True)
         rows = {r["number"]: r for r in data["rows"]}
-        self.assertEqual((rows[7]["cash"], rows[7]["account"], rows[7]["total"]), (D("100"), D("200"), D("300")))
-        self.assertEqual((rows[9]["cash"], rows[9]["account"], rows[9]["qty"]), (D("40"), D("-10"), D("3")))
+        self.assertEqual(
+            (rows[7]["cash"], rows[7]["account"], rows[7]["total"]),
+            (D("100"), D("200"), D("300")),
+        )
+        self.assertEqual(
+            (rows[9]["cash"], rows[9]["account"], rows[9]["qty"]),
+            (D("40"), D("-10"), D("3")),
+        )
         self.assertEqual(data["totals"]["total"], D("330"))
-        self.assertNotIn("qty", da.cash_account_report(date(2026, 3, 1), REPORT_DATE)["rows"][0])
+        self.assertNotIn(
+            "qty", da.cash_account_report(date(2026, 3, 1), REPORT_DATE)["rows"][0]
+        )
 
     def test_endpoint(self):
         from django.contrib.auth import get_user_model
         from rest_framework.test import APIClient
 
-        user = get_user_model().objects.create_superuser(username="dept", email="d@example.com", password="x")
+        user = get_user_model().objects.create_superuser(
+            username="dept",
+            email="d@example.com",
+            password="x",  # nosec B105 B106 - test fixture password
+        )
         client = APIClient()
         client.force_authenticate(user)
         url = "/api/v1/debtors/department-analysis/"
         for params in (
             {"type": "current", "report_date": "2026-03-20", "include_vat": "yes"},
             {"type": "ytd", "report_date": "2026-03-20"},
-            {"type": "detailed", "report_date": "2026-03-20", "mode": "totals", "account": "81001"},
-            {"type": "cash_account", "start_date": "2026-03-01", "end_date": "2026-03-20"},
+            {
+                "type": "detailed",
+                "report_date": "2026-03-20",
+                "mode": "totals",
+                "account": "81001",
+            },
+            {
+                "type": "cash_account",
+                "start_date": "2026-03-01",
+                "end_date": "2026-03-20",
+            },
         ):
             r = client.get(url, params)
             self.assertEqual(r.status_code, 200, (params, r.content))
-        self.assertEqual(client.get(url, {"type": "detailed", "account": "99999"}).status_code, 400)
+        self.assertEqual(
+            client.get(url, {"type": "detailed", "account": "99999"}).status_code, 400
+        )
         self.assertEqual(client.get(url, {"type": "cash_account"}).status_code, 400)

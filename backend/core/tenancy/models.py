@@ -1,6 +1,5 @@
 # tenancy/models.py
 from django.conf import settings
-from django.core import signing
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
@@ -9,16 +8,26 @@ from django.utils import timezone
 
 class EncryptedCharField(models.CharField):
     """
-    A CharField that encrypts/decrypts values automatically.
+    A CharField whose value is encrypted at rest (Fernet; see tenancy/crypto.py).
+
+    ``max_length`` limits the plain secret. The column itself is ``text``,
+    because the encrypted value is longer than the secret.
+
+    Encryption is randomised, so you can't filter on these fields
+    (``.filter(secret=...)`` never matches). Look rows up by something else and
+    compare in Python.
     """
 
+    def db_type(self, connection):
+        return "text"
+
+    def cast_db_type(self, connection):
+        return "text"
+
     def from_db_value(self, value, expression, connection):
-        if value is None:
-            return value
-        try:
-            return signing.loads(value)
-        except signing.BadSignature:
-            return value  # Return as-is if decryption fails
+        from tenancy.crypto import decrypt
+
+        return decrypt(value)
 
     def to_python(self, value):
         if value is None:
@@ -26,9 +35,11 @@ class EncryptedCharField(models.CharField):
         return str(value)
 
     def get_prep_value(self, value):
+        from tenancy.crypto import encrypt
+
         if value is None:
             return value
-        return signing.dumps(str(value))
+        return encrypt(value)
 
 
 # ============================================================================

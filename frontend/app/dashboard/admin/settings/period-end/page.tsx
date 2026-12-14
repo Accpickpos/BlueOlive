@@ -16,6 +16,13 @@ export default function PeriodEndPage() {
   const [expandedReportId, setExpandedReportId] = useState<number | null>(null);
   const [previewDate, setPreviewDate] = useState(() => toLocalISODate());
   const [previewText, setPreviewText] = useState<string | null>(null);
+  // Day End defaults to yesterday (matches the backend default) but any past date can be chosen.
+  const [dayEndDate, setDayEndDate] = useState(() => {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    return toLocalISODate(d);
+  });
+  const today = toLocalISODate();
 
   const previewMutation = useMutation({
     mutationFn: (date: string) => periodEndApi.previewDayEndReportText(date),
@@ -48,7 +55,7 @@ export default function PeriodEndPage() {
   }
 
   const dayEndMutation = useMutation({
-    mutationFn: () => periodEndApi.runDayEnd(),
+    mutationFn: (processDate: string) => periodEndApi.runDayEnd({ process_date: processDate }),
     onSuccess: (result) => handleResult(result, 'Day End'),
     onError: (err) => setMessage({ type: 'error', text: getApiErrorMessage(err, 'Day End failed') }),
   });
@@ -153,19 +160,32 @@ export default function PeriodEndPage() {
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
           These operations post ageing, statistics, and financial period changes. Confirm before running.
         </p>
-        <div className="flex flex-wrap gap-3">
-          <Button
-            variant="outline"
-            onClick={() => {
-              if (window.confirm('Run Day End for yesterday? This applies due Future Pricing, generates sales/cashbook/stock summaries and saves the Detailed End of Day Report.')) {
-                dayEndMutation.mutate();
-              }
-            }}
-            disabled={dayEndMutation.isPending}
-          >
-            {dayEndMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
-            Run Day End
-          </Button>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <label htmlFor="day-end-date" className="text-sm text-gray-600">
+              Day End date
+            </label>
+            <input
+              id="day-end-date"
+              type="date"
+              value={dayEndDate}
+              max={today}
+              onChange={(e) => setDayEndDate(e.target.value)}
+              className="border rounded px-3 py-2 text-sm"
+            />
+            <Button
+              variant="outline"
+              onClick={() => {
+                if (window.confirm(`Run Day End for ${dayEndDate}? This applies due Future Pricing, generates sales/cashbook/stock summaries and saves the Detailed End of Day Report.`)) {
+                  dayEndMutation.mutate(dayEndDate);
+                }
+              }}
+              disabled={!dayEndDate || dayEndDate > today || dayEndMutation.isPending}
+            >
+              {dayEndMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin mr-2" /> : null}
+              Run Day End
+            </Button>
+          </div>
           <Button
             variant="outline"
             onClick={() => {
@@ -273,9 +293,7 @@ function ReportRow({
   expanded: boolean;
   onToggle: () => void;
 }) {
-  const { report_text: savedText, ...details } = (report.details ?? {}) as Record<string, unknown> & {
-    report_text?: string;
-  };
+  const savedText = (report.details as { report_text?: string } | undefined)?.report_text;
   // Older runs saved no text; the download endpoint rebuilds it from current data.
   const { data: fetchedText, isFetching } = useQuery({
     queryKey: ['settings-day-end-report-text', report.id],
@@ -317,22 +335,16 @@ function ReportRow({
             ) : isFetching ? (
               <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
             ) : null}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs mt-4">
-              <div>
-                <div className="font-semibold mb-1">Details</div>
-                <pre className="bg-white border rounded p-2 overflow-x-auto">{JSON.stringify(details, null, 2)}</pre>
+            {report.errors?.length > 0 && (
+              <div className="text-xs mt-4">
+                <div className="font-semibold mb-1 text-red-700">Errors</div>
+                <ul className="bg-white border rounded p-2 list-disc list-inside text-red-700">
+                  {report.errors.map((e, i) => (
+                    <li key={i}>{e}</li>
+                  ))}
+                </ul>
               </div>
-              {report.errors?.length > 0 && (
-                <div>
-                  <div className="font-semibold mb-1 text-red-700">Errors</div>
-                  <ul className="bg-white border rounded p-2 list-disc list-inside text-red-700">
-                    {report.errors.map((e, i) => (
-                      <li key={i}>{e}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </div>
+            )}
           </td>
         </tr>
       )}

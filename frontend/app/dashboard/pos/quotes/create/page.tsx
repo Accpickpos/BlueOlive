@@ -133,7 +133,6 @@ export default function CreateQuotationPage() {
           quantity: item.quantity,
           unit_price: item.unit_rate,
           discount_percentage: item.discount_percent,
-          tax_code: 1,
         })),
       });
 

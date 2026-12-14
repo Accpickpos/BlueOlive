@@ -1,509 +1,449 @@
 // app/dashboard/admin/stockfinder/page.tsx
 "use client";
-import { useState, useEffect } from "react";
-import { Settings, Plus, Trash2, Edit2, Loader, Check, X, RefreshCw, Webhook } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Check, Copy, KeyRound, Link2, Loader, Plug, RefreshCw, Settings, Unplug, X } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { api } from "@/lib/api";
-import type { MaybeAxiosError } from '@/lib/types/errors';
+import type { MaybeAxiosError } from "@/lib/types/errors";
 
 interface StockFinderConfig {
   id: number;
   name: string;
-  base_url: string;
   fitment_center_code: string;
-  auto_sync_stock: boolean;
-  sync_interval_minutes: number;
-  last_sync: string | null;
   is_active: boolean;
   enable_custom_pricing: boolean;
   custom_price_field_1: string;
   custom_price_field_2: string;
   custom_price_field_3: string;
-  webhook_enabled: boolean;
-  webhook_secret: string;
-  created_at: string;
-  updated_at: string;
+  sales_order_action: "none" | "job_card" | "invoice";
+  purchase_order_action: "none" | "purchase_order";
+  debtor_account: string;
+  supplier_number: string;
+  connection_key_prefix: string;
+  connection_key_created_at: string | null;
+  last_inbound_at: string | null;
+  is_connected: boolean;
+}
+
+interface ConnectionInfo {
+  base_url: string;
+  price_fields: string[];
+}
+
+const PRICE_LABELS: Record<string, string> = {
+  cost_price: "Cost price",
+  average_cost: "Average cost",
+  selling_price_1: "Selling price 1",
+  selling_price_2: "Selling price 2",
+  selling_price_3: "Selling price 3",
+};
+
+function errorText(err: unknown, fallback: string) {
+  const data = (err as MaybeAxiosError).response?.data as Record<string, unknown> | undefined;
+  if (!data) return fallback;
+  if (typeof data.detail === "string") return data.detail;
+  if (typeof data.error === "string") return data.error;
+  return Object.entries(data)
+    .map(([field, msg]) => `${field}: ${Array.isArray(msg) ? msg.join(" ") : String(msg)}`)
+    .join(" · ");
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      /* clipboard blocked - the value is still selectable */
+    }
+  };
+  return (
+    <div>
+      <p className="text-sm font-medium text-gray-700 mb-1">{label}</p>
+      <div className="flex gap-2">
+        <code className="flex-1 min-w-0 px-3 py-2 bg-gray-50 border rounded-lg text-sm break-all select-all">
+          {value}
+        </code>
+        <button
+          type="button"
+          onClick={copy}
+          className="flex items-center gap-1 px-3 py-2 text-sm border rounded-lg hover:bg-gray-50 shrink-0"
+          aria-label={`Copy ${label}`}
+        >
+          {copied ? <Check className="h-4 w-4 text-green-600" /> : <Copy className="h-4 w-4" />}
+          {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+    </div>
+  );
 }
 
 export default function StockfinderSettingsPage() {
-  const [loading, setLoading] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [testing, setTesting] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [successMessage, setSuccessMessage] = useState<string | null>(null);
-  
-  const [configs, setConfigs] = useState<StockFinderConfig[]>([]);
-  const [editingConfig, setEditingConfig] = useState<StockFinderConfig | null>(null);
-  const [isCreating, setIsCreating] = useState(false);
-  
-  const [formData, setFormData] = useState({
-    name: '',
-    base_url: '',
-    api_key: '',
-    api_secret: '',
-    fitment_center_code: '',
-    auto_sync_stock: false,
-    sync_interval_minutes: 60,
-    is_active: true,
-    enable_custom_pricing: false,
-    custom_price_field_1: '',
-    custom_price_field_2: '',
-    custom_price_field_3: '',
-    webhook_enabled: false,
-    webhook_secret: '',
-  });
+  const [notice, setNotice] = useState<string | null>(null);
+  const [config, setConfig] = useState<StockFinderConfig | null>(null);
+  const [form, setForm] = useState<Partial<StockFinderConfig>>({});
+  const [info, setInfo] = useState<ConnectionInfo | null>(null);
+  const [newKey, setNewKey] = useState<string | null>(null);
 
-  useEffect(() => {
-    loadConfigs();
-  }, []);
-
-  const loadConfigs = async () => {
-    setLoading(true);
+  // `loading` starts true; later refreshes ("Check status") update in place.
+  const load = useCallback(async () => {
     try {
-      const response = await api.get('/api/v1/stockfinder/configs/');
-      setConfigs(response.data.results || response.data);
-    } catch (err: unknown) {
-      setError((err as MaybeAxiosError).response?.data?.detail || 'Failed to load configurations');
+      const [configs, connection] = await Promise.all([
+        api.get("/api/v1/stockfinder/configs/"),
+        api.get("/api/v1/stockfinder/configs/connection-info/"),
+      ]);
+      const list: StockFinderConfig[] = configs.data.results || configs.data;
+      const current = list.find((c) => c.is_active) || list[0] || null;
+      setConfig(current);
+      setForm(current || {});
+      setInfo(connection.data);
+    } catch (err) {
+      setError(errorText(err, "Could not load Stockfinder settings."));
     } finally {
       setLoading(false);
     }
+  }, []);
+
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- load only sets state after awaits
+    load();
+  }, [load]);
+
+  const ensureConfig = async (): Promise<StockFinderConfig> => {
+    if (config) return config;
+    const created = await api.post("/api/v1/stockfinder/configs/", { name: "Stockfinder" });
+    setConfig(created.data);
+    setForm(created.data);
+    return created.data;
   };
 
-  const handleCreate = () => {
-    setIsCreating(true);
-    setEditingConfig(null);
-    setFormData({
-      name: '',
-      base_url: '',
-      api_key: '',
-      api_secret: '',
-      fitment_center_code: '',
-      auto_sync_stock: false,
-      sync_interval_minutes: 60,
-      is_active: true,
-      enable_custom_pricing: false,
-      custom_price_field_1: '',
-      custom_price_field_2: '',
-      custom_price_field_3: '',
-      webhook_enabled: false,
-      webhook_secret: '',
-    });
-  };
-
-  const handleEdit = (config: StockFinderConfig) => {
-    setEditingConfig(config);
-    setIsCreating(false);
-    setFormData({
-      name: config.name,
-      base_url: config.base_url,
-      api_key: '',
-      api_secret: '',
-      fitment_center_code: config.fitment_center_code,
-      auto_sync_stock: config.auto_sync_stock,
-      sync_interval_minutes: config.sync_interval_minutes,
-      is_active: config.is_active,
-      enable_custom_pricing: config.enable_custom_pricing,
-      custom_price_field_1: config.custom_price_field_1 || '',
-      custom_price_field_2: config.custom_price_field_2 || '',
-      custom_price_field_3: config.custom_price_field_3 || '',
-      webhook_enabled: config.webhook_enabled,
-      webhook_secret: '', // Don't show existing secret
-    });
-  };
-
-  const handleSave = async () => {
-    setSaving(true);
+  const generateKey = async () => {
+    if (config?.connection_key_prefix &&
+        !confirm("Stockfinder will stop working until you give it the new key. Continue?")) return;
+    setBusy(true);
     setError(null);
-    setSuccessMessage(null);
-    
     try {
-      const payload: any = {
-        name: formData.name,
-        base_url: formData.base_url,
-        fitment_center_code: formData.fitment_center_code,
-        auto_sync_stock: formData.auto_sync_stock,
-        sync_interval_minutes: formData.sync_interval_minutes,
-        is_active: formData.is_active,
-        enable_custom_pricing: formData.enable_custom_pricing,
-        custom_price_field_1: formData.custom_price_field_1,
-        custom_price_field_2: formData.custom_price_field_2,
-        custom_price_field_3: formData.custom_price_field_3,
-        webhook_enabled: formData.webhook_enabled,
+      const target = await ensureConfig();
+      const res = await api.post(`/api/v1/stockfinder/configs/${target.id}/generate-key/`);
+      setNewKey(res.data.connection_key);
+      setConfig(res.data.config);
+      setForm((f) => ({ ...res.data.config, ...f, connection_key_prefix: res.data.config.connection_key_prefix }));
+    } catch (err) {
+      setError(errorText(err, "Could not generate a connection key."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disconnect = async () => {
+    if (!config || !confirm("Disconnect Stockfinder? It will no longer be able to read stock or send orders.")) return;
+    setBusy(true);
+    try {
+      const res = await api.post(`/api/v1/stockfinder/configs/${config.id}/revoke-key/`);
+      setConfig(res.data);
+      setNewKey(null);
+      setNotice("Stockfinder disconnected.");
+    } catch (err) {
+      setError(errorText(err, "Could not disconnect."));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const save = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const target = await ensureConfig();
+      const payload = {
+        fitment_center_code: form.fitment_center_code || "",
+        sales_order_action: form.sales_order_action || "job_card",
+        purchase_order_action: form.purchase_order_action || "purchase_order",
+        debtor_account: form.debtor_account || "",
+        supplier_number: form.supplier_number || "",
+        enable_custom_pricing: Boolean(form.enable_custom_pricing),
+        custom_price_field_1: form.custom_price_field_1 || "",
+        custom_price_field_2: form.custom_price_field_2 || "",
+        custom_price_field_3: form.custom_price_field_3 || "",
       };
-      
-      // Only include API credentials if provided
-      if (formData.api_key) payload['api_key'] = formData.api_key;
-      if (formData.api_secret) payload['api_secret'] = formData.api_secret;
-      if (formData.webhook_secret) payload['webhook_secret'] = formData.webhook_secret;
-
-      if (editingConfig) {
-        await api.patch(`/api/v1/stockfinder/configs/${editingConfig.id}/`, payload);
-        setSuccessMessage('Configuration updated successfully!');
-      } else {
-        await api.post('/api/v1/stockfinder/configs/', payload);
-        setSuccessMessage('Configuration created successfully!');
-      }
-      
-      loadConfigs();
-      setEditingConfig(null);
-      setIsCreating(false);
-    } catch (err: unknown) {
-      setError((err as MaybeAxiosError).response?.data?.detail || JSON.stringify((err as MaybeAxiosError).response?.data) || 'Failed to save configuration');
+      const res = await api.patch(`/api/v1/stockfinder/configs/${target.id}/`, payload);
+      setConfig(res.data);
+      setForm(res.data);
+      setNotice("Settings saved.");
+    } catch (err) {
+      setError(errorText(err, "Could not save settings."));
     } finally {
-      setSaving(false);
+      setBusy(false);
     }
   };
 
-  const handleDelete = async (id: number) => {
-    if (!confirm('Are you sure you want to delete this configuration?')) return;
-    
-    try {
-      await api.delete(`/api/v1/stockfinder/configs/${id}/`);
-      setSuccessMessage('Configuration deleted successfully!');
-      loadConfigs();
-    } catch (err: unknown) {
-      setError((err as MaybeAxiosError).response?.data?.detail || 'Failed to delete configuration');
-    }
+  const selectedPrices = [form.custom_price_field_1, form.custom_price_field_2, form.custom_price_field_3]
+    .filter(Boolean) as string[];
+
+  const togglePrice = (field: string) => {
+    const next = selectedPrices.includes(field)
+      ? selectedPrices.filter((f) => f !== field)
+      : [...selectedPrices, field].slice(0, 3);
+    setForm({
+      ...form,
+      enable_custom_pricing: next.length > 0,
+      custom_price_field_1: next[0] || "",
+      custom_price_field_2: next[1] || "",
+      custom_price_field_3: next[2] || "",
+    });
   };
 
-  const handleTestConnection = async (id: number) => {
-    setTesting(true);
-    try {
-      const response = await api.post(`/api/v1/stockfinder/configs/${id}/test_connection/`);
-      setSuccessMessage(response.data.message || 'Connection successful!');
-    } catch (err: unknown) {
-      setError((err as MaybeAxiosError).response?.data?.message || 'Connection failed');
-    } finally {
-      setTesting(false);
-    }
-  };
+  const status = !config?.connection_key_prefix
+    ? { label: "Not connected", tone: "bg-gray-100 text-gray-700" }
+    : config.last_inbound_at
+      ? { label: "Connected", tone: "bg-green-100 text-green-800" }
+      : { label: "Waiting for Stockfinder", tone: "bg-amber-100 text-amber-800" };
 
-  const handleSyncStock = async (id: number) => {
-    setTesting(true);
-    try {
-      const response = await api.post(`/api/v1/stockfinder/configs/${id}/sync_stock/`);
-      setSuccessMessage(response.data.message || 'Stock sync initiated!');
-    } catch (err: unknown) {
-      setError((err as MaybeAxiosError).response?.data?.message || 'Sync failed');
-    } finally {
-      setTesting(false);
-    }
-  };
+  if (loading) {
+    return (
+      <div className="flex justify-center py-16">
+        <Loader className="h-8 w-8 animate-spin text-blue-600" />
+      </div>
+    );
+  }
 
   return (
-    <div className="container mx-auto p-6">
-      <div className="flex items-center justify-between mb-6">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2">
-            <Settings className="h-8 w-8" />
-            Stockfinder Integration
-          </h1>
-          <p className="text-gray-600 mt-1">Configure connection to Stockfinder fitment center system</p>
-        </div>
-        <button
-          onClick={handleCreate}
-          className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
-        >
-          <Plus className="h-4 w-4" /> Add Configuration
-        </button>
+    <div className="container mx-auto p-4 sm:p-6 max-w-4xl">
+      <div className="mb-6">
+        <h1 className="text-3xl font-bold text-gray-900 flex items-center gap-2">
+          <Settings className="h-8 w-8" />
+          Stockfinder
+        </h1>
+        <p className="text-gray-600 mt-1">
+          Let Stockfinder see this shop&apos;s stock and send its orders straight into job cards, invoices and
+          purchase orders.
+        </p>
       </div>
 
       {error && (
-        <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2">
-          <X className="h-5 w-5 text-red-500" />
+        <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg flex items-start gap-2">
+          <X className="h-5 w-5 text-red-500 shrink-0" />
           <span className="text-red-700">{error}</span>
-          <button onClick={() => setError(null)} className="ml-auto text-red-500 hover:text-red-700">
+          <button onClick={() => setError(null)} className="ml-auto text-red-500" aria-label="Dismiss">
             <X className="h-4 w-4" />
           </button>
         </div>
       )}
-
-      {successMessage && (
+      {notice && (
         <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg flex items-center gap-2">
           <Check className="h-5 w-5 text-green-500" />
-          <span className="text-green-700">{successMessage}</span>
-          <button onClick={() => setSuccessMessage(null)} className="ml-auto text-green-500 hover:text-green-700">
+          <span className="text-green-700">{notice}</span>
+          <button onClick={() => setNotice(null)} className="ml-auto text-green-500" aria-label="Dismiss">
             <X className="h-4 w-4" />
           </button>
         </div>
       )}
 
-      {/* Configuration Form */}
-      {(isCreating || editingConfig) && (
-        <Card className="mb-6">
-          <CardHeader>
-            <CardTitle>{editingConfig ? 'Edit Configuration' : 'New Configuration'}</CardTitle>
-          </CardHeader>
-          <CardContent>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Basic Settings */}
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Configuration Name</label>
-                <input
-                  type="text"
-                  value={formData.name}
-                  onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-                  className="w-full px-3 py-2 border rounded-lg"
-                  placeholder="e.g., Main Stockfinder Account"
-                />
-              </div>
-              
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Base URL *</label>
-                <input
-                  type="url"
-                  value={formData.base_url}
-                  onChange={(e) => setFormData({ ...formData, base_url: e.target.value })}
-                  className="w-full px-3 py-2 border rounded-lg"
-                  placeholder="https://api.stockfinder.co.za"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">API Key</label>
-                <input
-                  type="password"
-                  value={formData.api_key}
-                  onChange={(e) => setFormData({ ...formData, api_key: e.target.value })}
-                  className="w-full px-3 py-2 border rounded-lg"
-                  placeholder="Enter API key (leave empty to keep existing)"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">API Secret</label>
-                <input
-                  type="password"
-                  value={formData.api_secret}
-                  onChange={(e) => setFormData({ ...formData, api_secret: e.target.value })}
-                  className="w-full px-3 py-2 border rounded-lg"
-                  placeholder="Enter API secret (leave empty to keep existing)"
-                />
-              </div>
-
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Fitment Center Code</label>
-                <input
-                  type="text"
-                  value={formData.fitment_center_code}
-                  onChange={(e) => setFormData({ ...formData, fitment_center_code: e.target.value })}
-                  className="w-full px-3 py-2 border rounded-lg"
-                  placeholder="e.g., JHB001"
-                />
-              </div>
-
-              <div className="flex items-center gap-4">
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={formData.is_active}
-                    onChange={(e) => setFormData({ ...formData, is_active: e.target.checked })}
-                    className="h-4 w-4"
-                  />
-                  <span className="text-sm">Active</span>
-                </label>
-
-                <label className="flex items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={formData.auto_sync_stock}
-                    onChange={(e) => setFormData({ ...formData, auto_sync_stock: e.target.checked })}
-                    className="h-4 w-4"
-                  />
-                  <span className="text-sm">Auto-sync stock</span>
-                </label>
-              </div>
-
-              {formData.auto_sync_stock && (
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Sync Interval (minutes)</label>
-                  <input
-                    type="number"
-                    value={formData.sync_interval_minutes}
-                    onChange={(e) => setFormData({ ...formData, sync_interval_minutes: parseInt(e.target.value) })}
-                    className="w-full px-3 py-2 border rounded-lg"
-                    min={5}
-                  />
-                </div>
-              )}
-
-              {/* Custom Pricing */}
-              <div className="col-span-2 border-t pt-4 mt-2">
-                <h3 className="font-medium text-gray-900 mb-3">Custom Pricing Fields</h3>
-              </div>
-
-              <label className="flex items-center gap-2 col-span-2">
-                <input
-                  type="checkbox"
-                  checked={formData.enable_custom_pricing}
-                  onChange={(e) => setFormData({ ...formData, enable_custom_pricing: e.target.checked })}
-                  className="h-4 w-4"
-                />
-                <span className="text-sm">Enable custom pricing fields from Stockfinder</span>
-              </label>
-
-              {formData.enable_custom_pricing && (
-                <>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Custom Price Field 1</label>
-                    <input
-                      type="text"
-                      value={formData.custom_price_field_1}
-                      onChange={(e) => setFormData({ ...formData, custom_price_field_1: e.target.value })}
-                      className="w-full px-3 py-2 border rounded-lg"
-                      placeholder="e.g., wholesale_price"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Custom Price Field 2</label>
-                    <input
-                      type="text"
-                      value={formData.custom_price_field_2}
-                      onChange={(e) => setFormData({ ...formData, custom_price_field_2: e.target.value })}
-                      className="w-full px-3 py-2 border rounded-lg"
-                      placeholder="e.g., dealer_price"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Custom Price Field 3</label>
-                    <input
-                      type="text"
-                      value={formData.custom_price_field_3}
-                      onChange={(e) => setFormData({ ...formData, custom_price_field_3: e.target.value })}
-                      className="w-full px-3 py-2 border rounded-lg"
-                      placeholder="e.g., special_price"
-                    />
-                  </div>
-                </>
-              )}
-
-              {/* Webhook Settings */}
-              <div className="col-span-2 border-t pt-4 mt-2">
-                <h3 className="font-medium text-gray-900 mb-3 flex items-center gap-2">
-                  <Webhook className="h-4 w-4" /> Webhook Settings
-                </h3>
-              </div>
-
-              <label className="flex items-center gap-2 col-span-2">
-                <input
-                  type="checkbox"
-                  checked={formData.webhook_enabled}
-                  onChange={(e) => setFormData({ ...formData, webhook_enabled: e.target.checked })}
-                  className="h-4 w-4"
-                />
-                <span className="text-sm">Enable webhook to receive orders from Stockfinder</span>
-              </label>
-
-              {formData.webhook_enabled && (
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Webhook Secret</label>
-                  <input
-                    type="password"
-                    value={formData.webhook_secret}
-                    onChange={(e) => setFormData({ ...formData, webhook_secret: e.target.value })}
-                    className="w-full px-3 py-2 border rounded-lg"
-                    placeholder="Enter webhook secret (leave empty to keep existing)"
-                  />
-                  <p className="text-xs text-gray-500 mt-1">
-                    Use this secret in Stockfinder webhook configuration. 
-                    Webhook URL: <code className="bg-gray-100 px-1">/api/v1/stockfinder/webhook/</code>
-                  </p>
-                </div>
-              )}
-            </div>
-
-            <div className="flex gap-2 mt-6">
+      {/* Step 1: connect */}
+      <Card className="mb-6">
+        <CardHeader>
+          <CardTitle className="flex flex-wrap items-center gap-3">
+            <span className="flex items-center gap-2">
+              <Plug className="h-5 w-5" /> 1. Connect
+            </span>
+            <span className={`px-2 py-0.5 text-xs rounded-full ${status.tone}`}>{status.label}</span>
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          {newKey ? (
+            <div className="space-y-4">
+              <p className="text-sm text-gray-700">
+                Give these two values to Stockfinder (or paste them into your Stockfinder account).
+                <strong> The key is shown only once</strong>: copy it now.
+              </p>
+              {info && <CopyField label="API address" value={info.base_url} />}
+              <CopyField label="Connection key" value={newKey} />
               <button
-                onClick={handleSave}
-                disabled={saving}
+                onClick={() => setNewKey(null)}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+              >
+                I&apos;ve copied it
+              </button>
+            </div>
+          ) : config?.connection_key_prefix ? (
+            <div className="space-y-3">
+              {info && <CopyField label="API address" value={info.base_url} />}
+              <p className="text-sm text-gray-600">
+                Key <code className="bg-gray-100 px-1">{config.connection_key_prefix}…</code> issued{" "}
+                {config.connection_key_created_at && new Date(config.connection_key_created_at).toLocaleString()}.{" "}
+                {config.last_inbound_at
+                  ? `Stockfinder last connected ${new Date(config.last_inbound_at).toLocaleString()}.`
+                  : "Stockfinder hasn't connected yet."}
+              </p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  onClick={load}
+                  disabled={busy}
+                  className="flex items-center gap-1 px-3 py-1.5 text-sm border rounded-lg hover:bg-gray-50"
+                >
+                  <RefreshCw className="h-3 w-3" /> Check status
+                </button>
+                <button
+                  onClick={generateKey}
+                  disabled={busy}
+                  className="flex items-center gap-1 px-3 py-1.5 text-sm border rounded-lg hover:bg-gray-50"
+                >
+                  <KeyRound className="h-3 w-3" /> New key
+                </button>
+                <button
+                  onClick={disconnect}
+                  disabled={busy}
+                  className="flex items-center gap-1 px-3 py-1.5 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50"
+                >
+                  <Unplug className="h-3 w-3" /> Disconnect
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-sm text-gray-700">
+                Generate a connection key, then give it and the API address to Stockfinder. That&apos;s the
+                whole setup: no passwords or URLs to type in.
+              </p>
+              <button
+                onClick={generateKey}
+                disabled={busy}
                 className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400"
               >
-                {saving ? <Loader className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
-                {saving ? 'Saving...' : 'Save Configuration'}
-              </button>
-              <button
-                onClick={() => { setEditingConfig(null); setIsCreating(false); }}
-                className="px-4 py-2 border rounded-lg hover:bg-gray-50"
-              >
-                Cancel
+                {busy ? <Loader className="h-4 w-4 animate-spin" /> : <Link2 className="h-4 w-4" />}
+                Generate connection key
               </button>
             </div>
-          </CardContent>
-        </Card>
-      )}
+          )}
+        </CardContent>
+      </Card>
 
-      {/* Configurations List */}
-      <div className="grid gap-4">
-        {loading ? (
-          <div className="flex justify-center py-8">
-            <Loader className="h-8 w-8 animate-spin text-blue-600" />
+      {/* Step 2: what happens to orders */}
+      <Card className="mb-6">
+        <CardHeader>
+          <CardTitle>2. When Stockfinder sends an order</CardTitle>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div>
+            <label htmlFor="sf-sales-action" className="block text-sm font-medium text-gray-700 mb-1">
+              Customer orders (fitments)
+            </label>
+            <select
+              id="sf-sales-action"
+              value={form.sales_order_action || "job_card"}
+              onChange={(e) =>
+                setForm({ ...form, sales_order_action: e.target.value as StockFinderConfig["sales_order_action"] })
+              }
+              className="w-full px-3 py-2 border rounded-lg"
+            >
+              <option value="job_card">Create a job card</option>
+              <option value="invoice">Create a job card and invoice it</option>
+              <option value="none">Just list it (I&apos;ll create documents myself)</option>
+            </select>
           </div>
-        ) : configs.length === 0 ? (
-          <Card>
-            <CardContent className="py-8 text-center text-gray-500">
-              No Stockfinder configurations found. Click &quot;Add Configuration&quot; to create one.
-            </CardContent>
-          </Card>
-        ) : (
-          configs.map((config) => (
-            <Card key={config.id} className={!config.is_active ? 'opacity-60' : ''}>
-              <CardContent className="py-4">
-                <div className="flex items-center justify-between">
-                  <div className="flex-1">
-                    <div className="flex items-center gap-2">
-                      <h3 className="font-semibold text-lg">{config.name}</h3>
-                      {config.is_active ? (
-                        <span className="px-2 py-0.5 text-xs bg-green-100 text-green-800 rounded-full">Active</span>
-                      ) : (
-                        <span className="px-2 py-0.5 text-xs bg-gray-100 text-gray-800 rounded-full">Inactive</span>
-                      )}
-                    </div>
-                    <p className="text-sm text-gray-600">{config.base_url}</p>
-                    {config.fitment_center_code && (
-                      <p className="text-sm text-gray-500">Fitment Center: {config.fitment_center_code}</p>
-                    )}
-                    {config.last_sync && (
-                      <p className="text-xs text-gray-400">Last sync: {new Date(config.last_sync).toLocaleString()}</p>
-                    )}
-                  </div>
-                  
-                  <div className="flex items-center gap-2">
-                    <button
-                      onClick={() => handleTestConnection(config.id)}
-                      disabled={testing}
-                      className="flex items-center gap-1 px-3 py-1.5 text-sm border rounded-lg hover:bg-gray-50"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${testing ? 'animate-spin' : ''}`} />
-                      Test
-                    </button>
-                    <button
-                      onClick={() => handleSyncStock(config.id)}
-                      disabled={testing}
-                      className="flex items-center gap-1 px-3 py-1.5 text-sm border rounded-lg hover:bg-gray-50"
-                    >
-                      <RefreshCw className={`h-3 w-3 ${testing ? 'animate-spin' : ''}`} />
-                      Sync
-                    </button>
-                    <button
-                      onClick={() => handleEdit(config)}
-                      className="flex items-center gap-1 px-3 py-1.5 text-sm border rounded-lg hover:bg-gray-50"
-                    >
-                      <Edit2 className="h-3 w-3" />
-                      Edit
-                    </button>
-                    <button
-                      onClick={() => handleDelete(config.id)}
-                      className="flex items-center gap-1 px-3 py-1.5 text-sm text-red-600 border border-red-200 rounded-lg hover:bg-red-50"
-                    >
-                      <Trash2 className="h-3 w-3" />
-                    </button>
-                  </div>
-                </div>
-              </CardContent>
-            </Card>
-          ))
-        )}
-      </div>
+          <div>
+            <label htmlFor="sf-debtor" className="block text-sm font-medium text-gray-700 mb-1">
+              Invoice to debtor account no.
+            </label>
+            <input
+              id="sf-debtor"
+              inputMode="numeric"
+              value={form.debtor_account || ""}
+              onChange={(e) => setForm({ ...form, debtor_account: e.target.value })}
+              className="w-full px-3 py-2 border rounded-lg"
+              placeholder="e.g. 5001"
+            />
+            <p className="text-xs text-gray-500 mt-1">Needed only when orders are invoiced.</p>
+          </div>
+          <div>
+            <label htmlFor="sf-po-action" className="block text-sm font-medium text-gray-700 mb-1">
+              Stock bought on Stockfinder
+            </label>
+            <select
+              id="sf-po-action"
+              value={form.purchase_order_action || "purchase_order"}
+              onChange={(e) =>
+                setForm({
+                  ...form,
+                  purchase_order_action: e.target.value as StockFinderConfig["purchase_order_action"],
+                })
+              }
+              className="w-full px-3 py-2 border rounded-lg"
+            >
+              <option value="purchase_order">Create a purchase order</option>
+              <option value="none">Just list it (I&apos;ll create the PO myself)</option>
+            </select>
+          </div>
+          <div>
+            <label htmlFor="sf-supplier" className="block text-sm font-medium text-gray-700 mb-1">
+              Supplier number for those purchases
+            </label>
+            <input
+              id="sf-supplier"
+              value={form.supplier_number || ""}
+              onChange={(e) => setForm({ ...form, supplier_number: e.target.value })}
+              className="w-full px-3 py-2 border rounded-lg"
+              placeholder="e.g. 900"
+            />
+          </div>
+          <div>
+            <label htmlFor="sf-fitment" className="block text-sm font-medium text-gray-700 mb-1">
+              Fitment centre code (optional)
+            </label>
+            <input
+              id="sf-fitment"
+              value={form.fitment_center_code || ""}
+              onChange={(e) => setForm({ ...form, fitment_center_code: e.target.value })}
+              className="w-full px-3 py-2 border rounded-lg"
+              placeholder="As used in Stockfinder, e.g. JHB001"
+            />
+          </div>
+        </CardContent>
+      </Card>
+
+      {/* Step 3: prices */}
+      <Card className="mb-6">
+        <CardHeader>
+          <CardTitle>3. Prices Stockfinder can see</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          <p className="text-sm text-gray-600">
+            Stockfinder always gets stock code, description, quantity on hand and available, cost price and
+            retail price (selling price 1). Pick up to three extra prices to show as well.
+          </p>
+          <div className="flex flex-wrap gap-4">
+            {(info?.price_fields || [])
+              .filter((f) => f !== "cost_price" && f !== "selling_price_1")
+              .map((field) => (
+                <label key={field} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    className="h-4 w-4"
+                    checked={selectedPrices.includes(field)}
+                    disabled={!selectedPrices.includes(field) && selectedPrices.length >= 3}
+                    onChange={() => togglePrice(field)}
+                  />
+                  {PRICE_LABELS[field] || field}
+                </label>
+              ))}
+          </div>
+        </CardContent>
+      </Card>
+
+      <button
+        onClick={save}
+        disabled={busy}
+        className="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:bg-gray-400"
+      >
+        {busy ? <Loader className="h-4 w-4 animate-spin" /> : <Check className="h-4 w-4" />}
+        Save settings
+      </button>
     </div>
   );
 }
