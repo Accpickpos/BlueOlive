@@ -160,6 +160,7 @@ export const menuConfig: NavItem[] = [
       { type: "link", name: "Settings", href: "/dashboard/admin/settings", icon: UserCog },
       { type: "link", name: "Branding", href: "/dashboard/admin/settings/branding", icon: Palette },
       { type: "link", name: "Stockfinder Orders", href: "/dashboard/admin/stockfinder/orders", icon: Package, addon: "stockfinder" },
+      { type: "link", name: "Billing", href: "/dashboard/admin/billing", icon: CreditCard },
       { type: "link", name: "API Keys", href: "/dashboard/admin/api-keys", icon: Key },
       { type: "link", name: "Import Data", href: "/dashboard/admin/import", icon: Upload },
       { type: "link", name: "Inter-Branch Transfers", href: "/dashboard/admin/ibt", icon: ArrowRight },

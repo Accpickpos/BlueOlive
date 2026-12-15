@@ -448,3 +448,30 @@ def verify_latest_backup():
         raise RuntimeError(f"Backup {run_dir.name} failed verification: {problems}")
     logger.info("Backup %s passed restore test", run_dir.name)
     return {"status": "ok", "name": run_dir.name}
+
+
+# ---------------------------------------------------------------------------
+# Subscription billing (see tenancy/subscription_lifecycle.py)
+# ---------------------------------------------------------------------------
+
+
+@shared_task(acks_late=True)
+def process_subscriptions_task():
+    """Daily: end lapsed trials/periods and send billing reminders."""
+    from tenancy.subscription_lifecycle import process_subscriptions
+
+    summary = process_subscriptions()
+    logger.info("Subscription lifecycle run: %s", summary)
+    return summary
+
+
+@shared_task(bind=True, max_retries=3, acks_late=True)
+def sync_plan_price_task(self, plan_id, old_price=None):
+    """After a plan's price changes, move subscribers' recurring billing to it."""
+    from decimal import Decimal
+
+    from tenancy.subscription_lifecycle import sync_plan_price
+
+    result = sync_plan_price(plan_id, Decimal(old_price) if old_price else None)
+    logger.info("Plan %s price sync: %s", plan_id, result)
+    return result

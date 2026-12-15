@@ -230,6 +230,20 @@ api.interceptors.response.use(
     const originalRequest = error.config;
     const requestUrl = originalRequest?.url || '';
     const endpoint = requestUrl.replace(API_BASE, '').split('?')[0];
+
+    // The tenant's subscription lapsed (backend SubscriptionMiddleware):
+    // send them to the Billing page, which stays reachable, to pay.
+    if (
+      error.response?.status === 403 &&
+      error.response?.data?.error === 'SUBSCRIPTION_BLOCKED' &&
+      typeof window !== 'undefined' &&
+      !window.location.pathname.startsWith('/dashboard/admin/billing')
+    ) {
+      // Full page load on purpose: leave the blocked page's state behind.
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      window.location.assign('/dashboard/admin/billing?blocked=1');
+      return Promise.reject(error);
+    }
     
     // Handle 429 Too Many Requests
     if (error.response?.status === 429) {
@@ -580,6 +594,70 @@ export async function getActiveSubscriptionPlans(): Promise<Record<string, unkno
     return res.data;
   }
   return res.data.results || [];
+}
+
+// ========================================
+// Billing (tenant's own subscription payments)
+// ========================================
+
+export interface BillingPlan {
+  id: number;
+  name: string;
+  description: string;
+  price: string;
+  currency: string;
+  billing_period_days: number;
+  is_trial: boolean;
+  max_shops: number;
+  max_users: number;
+}
+
+export interface BillingSummary {
+  subscription: {
+    status: 'TRIAL' | 'ACTIVE' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED' | 'SUSPENDED';
+    start_date: string;
+    end_date: string;
+    trial_end_date: string | null;
+    auto_renew: boolean;
+    has_recurring_billing: boolean;
+    cancelled_at: string | null;
+  };
+  plan: BillingPlan;
+  available_plans: BillingPlan[];
+  gateway: 'payfast' | 'stripe';
+  can_pay: boolean;
+  payments: {
+    id: number;
+    amount: string;
+    currency: string;
+    status: 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'REFUNDED' | 'VOIDED';
+    payment_method: string;
+    paid_at: string | null;
+    created_at: string;
+  }[];
+}
+
+export async function getBillingSummary(): Promise<BillingSummary> {
+  const res = await api.get('/api/v1/subscription/billing/');
+  return res.data;
+}
+
+/** Stops renewal; access continues until the end of the paid period / trial. */
+export async function cancelSubscription(): Promise<{ cancelled: boolean; access_until: string }> {
+  const res = await api.post('/api/v1/subscription/cancel/');
+  return res.data;
+}
+
+/** Switches plan; with automatic billing the new price applies from the next renewal. */
+export async function changeSubscriptionPlan(planId: number): Promise<{ plan: BillingPlan }> {
+  const res = await api.post('/api/v1/subscription/change-plan/', { plan_id: planId });
+  return res.data;
+}
+
+/** Starts a payment; returns the gateway's hosted checkout URL to redirect to. */
+export async function startCheckout(): Promise<{ payment_url: string; payment_id: string; gateway: string }> {
+  const res = await api.post('/api/v1/subscription/checkout/');
+  return res.data;
 }
 
 // ========================================

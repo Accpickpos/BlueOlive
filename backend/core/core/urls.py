@@ -80,6 +80,9 @@ v1_api_patterns = [
     # SaaS Administration (superuser only)
     path("saas-admin/", include("apps.saas_admin.urls")),
     # Subscription Plans (platform-level)
+    # Billing, checkout and PayFast/Stripe webhooks (before the router so
+    # "billing"/"checkout"/"webhooks" aren't taken as router prefixes)
+    path("subscription/", include("tenancy.payment_urls")),
     path("subscription/", include(subscription_router.urls)),
     # Business Applications
     path("common/", include(common_urls)),

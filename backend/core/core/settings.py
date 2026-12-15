@@ -332,6 +332,9 @@ MIDDLEWARE = [
     # Schema middleware after both tenant and auth
     # Shop validation middleware runs BEFORE to re-register connection with correct shop
     "tenancy.middleware.UserShopValidationMiddleware",
+    # Blocks tenants whose subscription lapsed (everything but login, the
+    # dashboard shell and billing). Needs request.tenant.
+    "tenancy.middleware.SubscriptionMiddleware",
     "tenancy.schema_middleware.SchemaMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
@@ -344,6 +347,65 @@ MIDDLEWARE = [
 # redirect link for the platform-owner "support login" (log in as tenant)
 # feature - see tenancy/support_login.py.
 TENANT_FRONTEND_URL = os.environ.get("TENANT_FRONTEND_URL", "http://localhost:3000")
+
+# ---------------------------------------------------------------------------
+# Subscription payments (see tenancy/payment_gateway.py, tenancy/payment_views.py)
+# ---------------------------------------------------------------------------
+# Every value comes from the environment, so going live is only a matter of
+# filling in deploy/.env.prod. Until a gateway's keys are set, checkout for
+# it answers 503 "not configured" instead of failing half-way.
+#
+# Public URL the payment gateways call back to (this backend, as the
+# internet sees it, e.g. https://api.blueolive.co.za). Webhook URLs are
+# built from it unless set explicitly below.
+BACKEND_PUBLIC_URL = os.environ.get(
+    "BACKEND_PUBLIC_URL", "http://localhost:8000"
+).rstrip("/")
+# Tenant-facing page the customer lands on after paying or cancelling.
+_BILLING_PAGE = f"{TENANT_FRONTEND_URL.rstrip('/')}/dashboard/admin/billing"
+
+# Days a paid subscription keeps access (as PAST_DUE) after end_date before
+# it's EXPIRED and blocked - covers a renewal charge landing a day or two late.
+SUBSCRIPTION_GRACE_DAYS = int(os.environ.get("SUBSCRIPTION_GRACE_DAYS", "3"))
+# Kill switch for SubscriptionMiddleware (blocking lapsed tenants). Leave on.
+SUBSCRIPTION_ENFORCEMENT_ENABLED = os.environ.get(
+    "SUBSCRIPTION_ENFORCEMENT_ENABLED", "True"
+).lower() in ("1", "true", "yes")
+# Free-trial length for new tenants (and ensure_subscriptions backfills).
+SUBSCRIPTION_TRIAL_DAYS = int(os.environ.get("SUBSCRIPTION_TRIAL_DAYS", "14"))
+
+# 'payfast' or 'stripe': used for tenants with no country / preference set.
+DEFAULT_PAYMENT_GATEWAY = os.environ.get("DEFAULT_PAYMENT_GATEWAY", "payfast")
+
+# PayFast (South Africa). PAYFAST_TESTING=True uses sandbox.payfast.co.za.
+PAYFAST_MERCHANT_ID = os.environ.get("PAYFAST_MERCHANT_ID", "")
+PAYFAST_MERCHANT_KEY = os.environ.get("PAYFAST_MERCHANT_KEY", "")
+PAYFAST_PASSPHRASE = os.environ.get("PAYFAST_PASSPHRASE", "")
+PAYFAST_TESTING = os.environ.get("PAYFAST_TESTING", "True").lower() in (
+    "1",
+    "true",
+    "yes",
+)
+PAYFAST_NOTIFY_URL = os.environ.get(
+    "PAYFAST_NOTIFY_URL",
+    f"{BACKEND_PUBLIC_URL}/api/v1/subscription/webhooks/payfast/",
+)
+PAYFAST_RETURN_URL = os.environ.get(
+    "PAYFAST_RETURN_URL", f"{_BILLING_PAGE}?payment=success"
+)
+PAYFAST_CANCEL_URL = os.environ.get(
+    "PAYFAST_CANCEL_URL", f"{_BILLING_PAGE}?payment=cancelled"
+)
+
+# Stripe (international). Use sk_test_... / whsec_... from test mode first.
+STRIPE_API_KEY = os.environ.get("STRIPE_API_KEY", "")
+STRIPE_WEBHOOK_SECRET = os.environ.get("STRIPE_WEBHOOK_SECRET", "")
+STRIPE_SUCCESS_URL = os.environ.get(
+    "STRIPE_SUCCESS_URL", f"{_BILLING_PAGE}?payment=success"
+)
+STRIPE_CANCEL_URL = os.environ.get(
+    "STRIPE_CANCEL_URL", f"{_BILLING_PAGE}?payment=cancelled"
+)
 
 # CORS settings
 # Port 3001 is the standalone admin app (frontend on 3000 is the
@@ -755,6 +817,13 @@ CELERY_BEAT_SCHEDULE = {
     "sweep-stuck-tenant-provisioning": {
         "task": "tenancy.tasks.sweep_stuck_tenant_provisioning",
         "schedule": 300.0,  # Every 5 minutes
+    },
+    # Subscriptions: end lapsed trials/periods, send billing reminders
+    # (tenancy/subscription_lifecycle.py). Morning, so emails arrive in
+    # business hours.
+    "subscription-lifecycle": {
+        "task": "tenancy.tasks.process_subscriptions_task",
+        "schedule": crontab(hour=6, minute=0),
     },
     # Day-End Task - runs daily at 23:59 (11:59 PM)
     "day-end-process": {

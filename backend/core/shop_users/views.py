@@ -729,6 +729,17 @@ class SignupView(APIView):
                         is_active=True,
                         tenant_control=True,
                     )
+                    # Start the free trial on the plan picked at signup;
+                    # the tenant pays for it from the Billing page.
+                    from tenancy.subscriptions import (
+                        resolve_signup_plan,
+                        start_trial_subscription,
+                    )
+
+                    start_trial_subscription(
+                        tenant,
+                        resolve_signup_plan(request.data.get("subscription_plan_id")),
+                    )
             except IntegrityError:
                 # The subdomain check above already ran, but two signups can
                 # race between that check and this insert (see the earlier

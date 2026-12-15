@@ -14,6 +14,8 @@ Gateway selection logic:
 
 import hashlib
 import hmac
+import ipaddress
+import json
 import logging
 import urllib.parse
 from datetime import date, timedelta
@@ -21,9 +23,48 @@ from decimal import ROUND_HALF_UP, Decimal
 
 import requests
 from django.conf import settings
+from django.db import transaction
 from django.utils import timezone
 
 logger = logging.getLogger(__name__)
+
+
+def extend_subscription(subscription):
+    """
+    Push the subscription forward by one billing period and mark it ACTIVE.
+
+    Extends from whichever is later, the current end date or today, so a
+    tenant paying after their subscription lapsed gets a full period from
+    the day they paid instead of a period that already ended.
+    """
+    period_days = subscription.plan.billing_period_days
+    today = date.today()
+    base = (
+        subscription.end_date
+        if subscription.end_date and subscription.end_date > today
+        else today
+    )
+    new_end = base + timedelta(days=period_days)
+    if subscription.status != "ACTIVE" or not subscription.current_period_start:
+        subscription.current_period_start = today
+    subscription.end_date = new_end
+    subscription.current_period_end = new_end
+    subscription.status = "ACTIVE"
+    # A gateway payment always comes with recurring billing (PayFast
+    # recurring / Stripe subscription), so paying again after cancelling
+    # turns renewal back on.
+    subscription.auto_renew = True
+    subscription.cancelled_at = None
+    subscription.save(
+        update_fields=[
+            "end_date",
+            "current_period_start",
+            "current_period_end",
+            "status",
+            "auto_renew",
+            "cancelled_at",
+        ]
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -39,6 +80,15 @@ class PaymentVerificationError(PaymentGatewayError):
     """Raised when payment verification fails."""
 
 
+class GatewayNotConfiguredError(PaymentGatewayError):
+    """Raised when a gateway's credentials/URLs haven't been set yet."""
+
+
+def _with_query(url: str, query: str) -> str:
+    """Append a query-string fragment to a URL that may already have one."""
+    return f"{url}{'&' if '?' in url else '?'}{query}"
+
+
 # ---------------------------------------------------------------------------
 # Base Gateway
 # ---------------------------------------------------------------------------
@@ -46,6 +96,14 @@ class PaymentVerificationError(PaymentGatewayError):
 
 class PaymentGateway:
     """Abstract base payment gateway."""
+
+    def is_configured(self) -> bool:
+        """True when the credentials this gateway needs are all set."""
+        return not self.missing_settings()
+
+    def missing_settings(self) -> list:
+        """Names of the settings this gateway still needs before it can take payments."""
+        raise NotImplementedError
 
     def create_payment(self, subscription, amount, description=""):
         """
@@ -125,24 +183,49 @@ class PayFastGateway(PaymentGateway):
             else "https://www.payfast.co.za"
         )
 
+    def missing_settings(self) -> list:
+        required = {
+            "PAYFAST_MERCHANT_ID": self.merchant_id,
+            "PAYFAST_MERCHANT_KEY": self.merchant_key,
+            "PAYFAST_NOTIFY_URL": getattr(settings, "PAYFAST_NOTIFY_URL", ""),
+            "PAYFAST_RETURN_URL": getattr(settings, "PAYFAST_RETURN_URL", ""),
+            "PAYFAST_CANCEL_URL": getattr(settings, "PAYFAST_CANCEL_URL", ""),
+        }
+        # A live PayFast account must have a passphrase set, otherwise anyone
+        # who learns the merchant ID can forge a valid-looking signature.
+        if not self.testing:
+            required["PAYFAST_PASSPHRASE"] = self.passphrase
+        return [name for name, value in required.items() if not value]
+
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
-    def _generate_signature(self, data: dict) -> str:
+    @staticmethod
+    def _encode(value) -> str:
+        # PHP urlencode(), which PayFast's reference code uses: spaces → '+',
+        # upper-case hex escapes, and '~' escaped too.
+        return urllib.parse.quote_plus(str(value).strip(), safe="").replace("~", "%7E")
+
+    def _generate_signature(self, data: dict, include_blank: bool = False) -> str:
         """
         Build the MD5 signature PayFast expects.
-        Keys are sorted alphabetically; 'signature' itself is excluded.
-        The passphrase (if configured) is appended last.
+
+        Fields are taken in the order they appear in `data` (NOT sorted):
+        for checkout that is PayFast's documented attribute order, for an
+        ITN it is the order PayFast posted them in. 'signature' itself is
+        excluded and the passphrase, if any, is appended last.
+
+        Checkout signatures skip blank fields; ITN signatures keep them,
+        which matches PayFast's reference implementation for each.
         """
-        filtered = {k: v for k, v in data.items() if k != "signature" and v != ""}
         param_string = "&".join(
-            # FIX #1: was str(k) — must encode the value, not the key again
-            f"{k}={urllib.parse.quote_plus(str(filtered[k]))}"
-            for k in sorted(filtered.keys())
+            f"{k}={self._encode(v)}"
+            for k, v in data.items()
+            if k != "signature" and (include_blank or str(v) != "")
         )
         if self.passphrase:
-            param_string += f"&passphrase={urllib.parse.quote_plus(self.passphrase)}"
+            param_string += f"&passphrase={self._encode(self.passphrase)}"
 
         # PayFast's API mandates MD5 for this checksum (not used for
         # cryptographic security here, just protocol compliance).
@@ -153,8 +236,20 @@ class PayFastGateway(PaymentGateway):
     def _verify_itn_signature(self, data: dict) -> bool:
         """Return True when the ITN signature matches."""
         received = data.get("signature", "")
-        expected = self._generate_signature(data)
+        expected = self._generate_signature(data, include_blank=True)
         return hmac.compare_digest(received, expected)
+
+    @staticmethod
+    def _frequency_for_plan(plan) -> str:
+        """PayFast recurring frequency code for the plan's billing period."""
+        days = plan.billing_period_days
+        if days <= 31:
+            return "3"  # monthly
+        if days <= 92:
+            return "4"  # quarterly
+        if days <= 184:
+            return "5"  # biannually
+        return "6"  # annual
 
     def _verify_itn_source_ip(self, source_ip: str) -> bool:
         """
@@ -167,9 +262,11 @@ class PayFastGateway(PaymentGateway):
             [
                 "197.97.145.144/28",
                 "41.74.179.192/27",
+                "102.216.36.0/28",
+                "102.216.36.128/28",
+                "144.126.193.139/32",
             ],
         )
-        import ipaddress
 
         try:
             client = ipaddress.ip_address(source_ip)
@@ -219,14 +316,15 @@ class PayFastGateway(PaymentGateway):
             "m_payment_id": str(payment.id),
             "amount": f"{amount:.2f}",
             "item_name": description or f"Subscription - {subscription.plan.name}",
-            "item_description": f"Monthly subscription for {subscription.tenant.name}",
+            "item_description": f"Subscription for {subscription.tenant.name}",
             "custom_int1": str(subscription.id),
             "custom_str1": str(subscription.tenant.id),
-            # Enable tokenization so we can charge recurring payments later
+            # Recurring billing: PayFast charges the card on every period
+            # and sends us an ITN (with the same token) for each charge.
             "subscription_type": "1",  # 1 = recurring
             "billing_date": date.today().strftime("%Y-%m-%d"),
             "recurring_amount": f"{amount:.2f}",
-            "frequency": "3",  # 3 = monthly
+            "frequency": self._frequency_for_plan(subscription.plan),
             "cycles": "0",  # 0 = indefinite
         }
 
@@ -248,35 +346,46 @@ class PayFastGateway(PaymentGateway):
         Verify a PayFast ITN (Instant Transaction Notification).
 
         Steps (as per PayFast documentation):
-          1. Verify the signature.
-          2. Verify the source IP (production only).
-          3. Verify the amount matches our record.
-          4. POST back to PayFast to confirm the data is valid.
+          1. Verify the signature (before touching any record, so a forged
+             ITN can't change anything).
+          2. Verify the source IP (live mode only; sandbox ITNs come from
+             addresses PayFast doesn't publish).
+          3. Verify it's for our merchant account and the amount matches.
+          4. POST back to PayFast to confirm the data is genuine.
           5. Update payment + subscription records.
+
+        PayFast sends one ITN for the first charge and another one, with
+        the same m_payment_id and token but a new pf_payment_id, for every
+        recurring charge after it. A repeat of an ITN we already processed
+        (same pf_payment_id) changes nothing.
         """
         from tenancy.models import SubscriptionPayment
 
-        # --- 1. Fetch our payment record -----------------------------------
+        # --- 1. Signature check --------------------------------------------
+        if not self._verify_itn_signature(data):
+            logger.error("PayFast ITN: invalid signature for payment %s", payment_id)
+            return {"status": "failed", "error": "Invalid signature"}
+
+        # --- 2. Source-IP check (live mode only) ---------------------------
+        if not self.testing and not (
+            source_ip and self._verify_itn_source_ip(source_ip)
+        ):
+            logger.error("PayFast ITN: untrusted source IP %s", source_ip)
+            return {"status": "failed", "error": "Untrusted source IP"}
+
+        # --- 3. Merchant + payment record + amount -------------------------
+        if str(data.get("merchant_id", "")) != str(self.merchant_id):
+            logger.error("PayFast ITN: merchant_id does not match ours")
+            return {"status": "failed", "error": "Merchant mismatch"}
+
         try:
-            payment = SubscriptionPayment.objects.get(id=payment_id)
-        except SubscriptionPayment.DoesNotExist:
+            payment = SubscriptionPayment.objects.select_related(
+                "subscription", "subscription__plan"
+            ).get(id=int(payment_id), payment_method="PAYFAST")
+        except (SubscriptionPayment.DoesNotExist, TypeError, ValueError):
             logger.error("PayFast ITN: payment %s not found", payment_id)
             return {"status": "failed", "error": "Payment not found"}
 
-        # --- 2. Signature check --------------------------------------------
-        if not self._verify_itn_signature(data):
-            logger.error("PayFast ITN: invalid signature for payment %s", payment_id)
-            payment.status = "FAILED"
-            payment.save(update_fields=["status"])
-            return {"status": "failed", "error": "Invalid signature"}
-
-        # --- 3. Source-IP check (skip in testing) --------------------------
-        if not self.testing and source_ip:
-            if not self._verify_itn_source_ip(source_ip):
-                logger.error("PayFast ITN: untrusted source IP %s", source_ip)
-                return {"status": "failed", "error": "Untrusted source IP"}
-
-        # --- 4. Amount check -----------------------------------------------
         gross_amount = data.get("amount_gross", "0")
         if not self._verify_amount(payment, gross_amount):
             logger.error(
@@ -285,22 +394,23 @@ class PayFastGateway(PaymentGateway):
                 payment.amount,
                 gross_amount,
             )
-            payment.status = "FAILED"
-            payment.save(update_fields=["status"])
             return {"status": "failed", "error": "Amount mismatch"}
 
-        # --- 5. Server-side validation with PayFast ------------------------
-        validation_data = {k: v for k, v in data.items() if k != "signature"}
+        # --- 4. Server-side validation with PayFast ------------------------
+        validation_body = "&".join(
+            f"{k}={self._encode(v)}" for k, v in data.items() if k != "signature"
+        )
         try:
             resp = requests.post(
                 f"{self.base_url}/eng/query/validate",
-                data=validation_data,
+                data=validation_body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
                 timeout=30,
             )
             resp.raise_for_status()
         except requests.RequestException as exc:
             logger.error("PayFast ITN: validation request failed: %s", exc)
-            return {"status": "error", "error": str(exc)}
+            return {"status": "error", "error": "Could not reach PayFast"}
 
         if resp.text.strip() != "VALID":
             logger.warning(
@@ -308,43 +418,84 @@ class PayFastGateway(PaymentGateway):
                 resp.text,
                 payment_id,
             )
-            payment.status = "FAILED"
-            payment.failed_at = timezone.now()
-            payment.save(update_fields=["status", "failed_at"])
             return {"status": "failed", "error": "PayFast validation failed"}
 
-        # --- 6. Payment status from PayFast --------------------------------
+        # --- 5. Apply the result -------------------------------------------
         pf_payment_status = data.get("payment_status", "")
+        pf_payment_id = data.get("pf_payment_id", "")
+        token = data.get("token", "")
 
-        if pf_payment_status == "COMPLETE":
-            payment.status = "SUCCEEDED"
-            payment.paid_at = timezone.now()
-            payment.gateway_payment_id = data.get("pf_payment_id", "")
-            payment.gateway_reference = data.get("m_payment_id", "")
-            # Store the recurring token for future charges
-            token = data.get("token", "")
-            if token:
-                subscription = payment.subscription
-                subscription.gateway_subscription_id = token
-                subscription.save(update_fields=["gateway_subscription_id"])
+        with transaction.atomic():
+            payment = SubscriptionPayment.objects.select_for_update().get(pk=payment.pk)
+            subscription = payment.subscription
 
-            payment.save()
-            self._extend_subscription(payment.subscription)
+            if pf_payment_status == "COMPLETE":
+                if SubscriptionPayment.objects.filter(
+                    payment_method="PAYFAST",
+                    gateway_payment_id=pf_payment_id,
+                    status="SUCCEEDED",
+                ).exists():
+                    logger.info("PayFast ITN %s already processed", pf_payment_id)
+                    return {"status": "success", "duplicate": True}
 
-            logger.info("PayFast payment %s succeeded", payment.id)
-            return {"status": "success", "payment": payment}
+                if payment.status == "SUCCEEDED":
+                    # A recurring charge: record it as its own payment.
+                    payment = SubscriptionPayment.objects.create(
+                        subscription=subscription,
+                        amount=Decimal(gross_amount),
+                        currency="ZAR",
+                        payment_method="PAYFAST",
+                        status="SUCCEEDED",
+                        description="PayFast automatic renewal",
+                    )
 
-        elif pf_payment_status == "FAILED":
-            payment.status = "FAILED"
-            payment.failed_at = timezone.now()
-            payment.save(update_fields=["status", "failed_at"])
-            logger.warning("PayFast payment %s failed", payment.id)
-            return {"status": "failed", "error": "Payment failed"}
+                payment.status = "SUCCEEDED"
+                payment.paid_at = timezone.now()
+                payment.gateway_payment_id = pf_payment_id
+                payment.gateway_reference = data.get("m_payment_id", "")
+                payment.gateway_response = dict(data)
+                payment.save()
 
-        else:
-            # PENDING or other intermediate status
-            logger.info("PayFast payment %s status: %s", payment.id, pf_payment_status)
-            return {"status": "pending"}
+                if token and subscription.gateway_subscription_id != token:
+                    subscription.gateway_subscription_id = token
+                    subscription.save(update_fields=["gateway_subscription_id"])
+
+                extend_subscription(subscription)
+                logger.info("PayFast payment %s succeeded", payment.id)
+                return {"status": "success", "payment": payment}
+
+            if pf_payment_status == "FAILED":
+                if payment.status != "SUCCEEDED":
+                    payment.status = "FAILED"
+                    payment.failed_at = timezone.now()
+                    payment.gateway_response = dict(data)
+                    payment.save(
+                        update_fields=["status", "failed_at", "gateway_response"]
+                    )
+                elif subscription.status == "ACTIVE":
+                    # A recurring charge bounced; PayFast retries it.
+                    subscription.status = "PAST_DUE"
+                    subscription.save(update_fields=["status"])
+                logger.warning("PayFast payment %s failed", payment.id)
+                return {"status": "failed", "error": "Payment failed"}
+
+            if pf_payment_status == "CANCELLED":
+                # The recurring billing was cancelled (by the tenant on
+                # PayFast's side, or by us). Access runs until end_date.
+                # Ignore it for a token that's since been replaced by a
+                # new subscription.
+                if token and token != subscription.gateway_subscription_id:
+                    return {"status": "ignored"}
+                subscription.auto_renew = False
+                subscription.save(update_fields=["auto_renew"])
+                logger.info(
+                    "PayFast recurring billing cancelled for subscription %s",
+                    subscription.id,
+                )
+                return {"status": "cancelled"}
+
+        logger.info("PayFast payment %s status: %s", payment.id, pf_payment_status)
+        return {"status": "pending"}
 
     def create_subscription(self, subscription, payment_token=None):
         """
@@ -360,65 +511,97 @@ class PayFastGateway(PaymentGateway):
 
         return {"subscription_id": subscription.gateway_subscription_id or ""}
 
-    def cancel_subscription(self, gateway_subscription_id):
+    # ------------------------------------------------------------------
+    # Subscriptions API (https://developers.payfast.co.za/api)
+    # ------------------------------------------------------------------
+
+    API_URL = "https://api.payfast.co.za"
+
+    def _api_request(self, method, path, body=None):
         """
-        Cancel a PayFast recurring subscription via the API.
-        https://developers.payfast.co.za/api#cancel-subscription
+        Call PayFast's REST API. Every call is signed: the header fields,
+        body fields and passphrase, sorted by name, URL-encoded, MD5'd.
+        Sandbox calls go to the same host with ?testing=true.
+
+        Returns the requests.Response; raises PaymentGatewayError if the
+        call can't be made or PayFast doesn't answer 200.
         """
-        if not gateway_subscription_id:
-            logger.warning(
-                "PayFast cancel_subscription: no gateway_subscription_id provided"
-            )
-            return False
-
-        url = f"{self.base_url}/api/subscriptions/{gateway_subscription_id}/cancel"
-
-        # FIX #3: removed unreachable `or` fallback — strftime never returns falsy
-        timestamp = timezone.now().strftime("%Y-%m-%dT%H:%M:%S%z")
-
+        body = {k: str(v) for k, v in (body or {}).items()}
+        timestamp = timezone.localtime().isoformat(timespec="seconds")
         headers = {
-            "merchant-id": self.merchant_id,
+            "merchant-id": str(self.merchant_id),
             "timestamp": timestamp,
             "version": "v1",
         }
-
-        # FIX #4: build API signature correctly — sorted, URL-encoded, passphrase appended last
-        sig_params = {
-            "merchant-id": self.merchant_id,
-            "timestamp": timestamp,
-            "version": "v1",
-        }
+        sig_fields = {**headers, **body}
         if self.passphrase:
-            sig_params["passphrase"] = self.passphrase
-
+            sig_fields["passphrase"] = self.passphrase
         sig_string = "&".join(
-            f"{k}={urllib.parse.quote_plus(str(sig_params[k]))}"
-            for k in sorted(sig_params.keys())
+            f"{k}={self._encode(sig_fields[k])}" for k in sorted(sig_fields)
         )
         # PayFast's API mandates MD5 for this checksum (protocol compliance,
         # not cryptographic security).
         headers["signature"] = hashlib.md5(
-            sig_string.encode(), usedforsecurity=False
+            sig_string.encode("utf-8"), usedforsecurity=False
         ).hexdigest()
 
+        url = f"{self.API_URL}{path}"
+        if self.testing:
+            url += "?testing=true"
         try:
-            resp = requests.put(url, headers=headers, timeout=30)
-            if resp.status_code == 200:
-                logger.info(
-                    "Cancelled PayFast subscription %s", gateway_subscription_id
-                )
-                return True
-            else:
-                logger.error(
-                    "PayFast cancel subscription %s returned %s: %s",
-                    gateway_subscription_id,
-                    resp.status_code,
-                    resp.text,
-                )
-                return False
+            resp = requests.request(
+                method, url, headers=headers, data=body or None, timeout=30
+            )
         except requests.RequestException as exc:
-            logger.error("PayFast cancel subscription request failed: %s", exc)
+            raise PaymentGatewayError(f"PayFast API unreachable: {exc}") from exc
+        if resp.status_code != 200:
+            raise PaymentGatewayError(
+                f"PayFast API {method} {path} returned {resp.status_code}: {resp.text[:300]}"
+            )
+        return resp
+
+    def cancel_subscription(self, gateway_subscription_id):
+        """
+        Stop PayFast's recurring charges for this token. Nothing further is
+        charged; the tenant keeps what they already paid for.
+        """
+        if not gateway_subscription_id:
+            logger.warning("PayFast cancel_subscription: no token provided")
             return False
+        try:
+            self._api_request("PUT", f"/subscriptions/{gateway_subscription_id}/cancel")
+        except PaymentGatewayError as exc:
+            logger.error("PayFast cancel %s failed: %s", gateway_subscription_id, exc)
+            return False
+        logger.info("Cancelled PayFast subscription %s", gateway_subscription_id)
+        return True
+
+    def cancel_at_period_end(self, gateway_subscription_id):
+        # PayFast has no "at period end": cancelling stops future charges and
+        # the tenant keeps access until the end_date they already paid for.
+        return self.cancel_subscription(gateway_subscription_id)
+
+    def update_recurring_plan(self, subscription, plan):
+        """
+        Charge `plan`'s price (and period) from the next recurring charge on.
+        PayFast's API takes the amount in cents.
+        """
+        token = subscription.gateway_subscription_id
+        if not token:
+            raise PaymentGatewayError("Subscription has no PayFast token")
+        self._api_request(
+            "PATCH",
+            f"/subscriptions/{token}/update",
+            {
+                "amount": int(
+                    (plan.price * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+                ),
+                "frequency": self._frequency_for_plan(plan),
+            },
+        )
+        logger.info(
+            "PayFast subscription %s now bills %s (%s)", token, plan.price, plan.slug
+        )
 
     def refund_payment(self, gateway_payment_id, amount=None, reason=""):
         """PayFast does not offer a programmatic refund API; refunds must be done via their merchant portal."""
@@ -431,20 +614,6 @@ class PayFastGateway(PaymentGateway):
             "PayFast does not support programmatic refunds. "
             "Please process this refund via the PayFast merchant portal."
         )
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _extend_subscription(subscription):
-        """Push the subscription end date forward by one billing period."""
-        period_days = subscription.plan.billing_period_days
-        new_end = (subscription.end_date or date.today()) + timedelta(days=period_days)
-        subscription.end_date = new_end
-        subscription.current_period_end = new_end
-        subscription.status = "ACTIVE"
-        subscription.save(update_fields=["end_date", "current_period_end", "status"])
 
 
 # ---------------------------------------------------------------------------
@@ -462,6 +631,15 @@ class StripeGateway(PaymentGateway):
         self.api_key = getattr(settings, "STRIPE_API_KEY", "")
         self.webhook_secret = getattr(settings, "STRIPE_WEBHOOK_SECRET", "")
         self._stripe = None  # lazy-loaded
+
+    def missing_settings(self) -> list:
+        required = {
+            "STRIPE_API_KEY": self.api_key,
+            "STRIPE_WEBHOOK_SECRET": self.webhook_secret,
+            "STRIPE_SUCCESS_URL": getattr(settings, "STRIPE_SUCCESS_URL", ""),
+            "STRIPE_CANCEL_URL": getattr(settings, "STRIPE_CANCEL_URL", ""),
+        }
+        return [name for name, value in required.items() if not value]
 
     # ------------------------------------------------------------------
     # Helpers
@@ -498,7 +676,7 @@ class StripeGateway(PaymentGateway):
             return self.stripe.Webhook.construct_event(
                 payload, sig_header, self.webhook_secret
             )
-        except self.stripe.error.SignatureVerificationError as exc:
+        except self.stripe.SignatureVerificationError as exc:
             raise PaymentGatewayError(
                 f"Webhook signature verification failed: {exc}"
             ) from exc
@@ -522,14 +700,23 @@ class StripeGateway(PaymentGateway):
         stripe_price_id = getattr(plan, "stripe_price_id", None)
         if stripe_price_id:
             return stripe_price_id
+        return self._create_price(plan)
 
+    def _create_price(self, plan):
+        """Create a Stripe Price for the plan's current price and save its ID on the plan."""
         interval, interval_count = self._interval_for_plan(plan)
+        unit_amount = int(
+            (plan.price * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        )
+        currency = (plan.currency or "ZAR").lower()
         price = self.stripe.Price.create(
-            currency="zar",
-            unit_amount=int(plan.price * 100),
+            currency=currency,
+            unit_amount=unit_amount,
             recurring={"interval": interval, "interval_count": interval_count},
             product_data={"name": plan.name},
-            idempotency_key=f"price-{plan.id}",
+            # Keyed on the amount too, so a price change makes a new Price
+            # instead of Stripe replaying the old one for this key.
+            idempotency_key=f"price-{plan.id}-{currency}-{unit_amount}-{interval}{interval_count}",
         )
 
         if hasattr(plan, "stripe_price_id"):
@@ -582,18 +769,17 @@ class StripeGateway(PaymentGateway):
             or f"Subscription payment for {subscription.tenant.name}",
         )
 
-        price_id = self._get_or_create_price(subscription.plan)
-        customer_id = self._get_or_create_customer(subscription.tenant)
-
         try:
+            price_id = self._get_or_create_price(subscription.plan)
+            customer_id = self._get_or_create_customer(subscription.tenant)
             session = self.stripe.checkout.Session.create(
                 customer=customer_id,
                 payment_method_types=["card"],
                 line_items=[{"price": price_id, "quantity": 1}],
                 mode="subscription",
-                success_url=(
-                    getattr(settings, "STRIPE_SUCCESS_URL", "")
-                    + "?session_id={CHECKOUT_SESSION_ID}"
+                success_url=_with_query(
+                    getattr(settings, "STRIPE_SUCCESS_URL", ""),
+                    "session_id={CHECKOUT_SESSION_ID}",
                 ),
                 cancel_url=getattr(settings, "STRIPE_CANCEL_URL", ""),
                 metadata={
@@ -619,7 +805,7 @@ class StripeGateway(PaymentGateway):
                 "gateway": "stripe",
             }
 
-        except self.stripe.error.StripeError as exc:
+        except self.stripe.StripeError as exc:
             logger.error("Stripe error creating checkout session: %s", exc)
             payment.status = "FAILED"
             payment.failed_at = timezone.now()
@@ -630,25 +816,26 @@ class StripeGateway(PaymentGateway):
         """
         Process a Stripe webhook event.
 
-        Pass `raw_payload` (bytes) and `sig_header` to enable signature
-        verification (strongly recommended in production).
+        `raw_payload` (the exact request body bytes) and `sig_header` (the
+        Stripe-Signature header) are required: an event is only trusted
+        after its signature checks out.
 
         Handled events:
           - checkout.session.completed       → activate subscription
-          - invoice.payment_succeeded        → renew subscription
-          - invoice.payment_failed           → mark payment failed
+          - invoice.paid /
+            invoice.payment_succeeded        → renew subscription
+          - invoice.payment_failed           → mark subscription past due
           - customer.subscription.deleted    → cancel subscription
+
+        Stripe delivers each event at least once and may send it again, so
+        every branch is safe to run twice.
         """
-        from tenancy.models import SubscriptionPayment
+        from tenancy.models import Subscription, SubscriptionPayment
 
         # --- Webhook signature verification is mandatory, not optional -----
-        # `data` is trusted as a real Stripe event ONLY when it has already
-        # passed _verify_webhook_signature via raw_payload/sig_header. A
-        # caller that omits either (or hasn't configured webhook_secret) is
-        # asking us to trust an unauthenticated payload as a real payment
-        # event — that's exactly the gap that would let a forged
-        # "payment succeeded" webhook activate a free subscription, so it's
-        # rejected outright instead of silently falling back to `data`.
+        # A forged "payment succeeded" event must never activate a free
+        # subscription, so an event without a verifiable signature is
+        # rejected outright.
         if not (raw_payload and sig_header):
             logger.error(
                 "Stripe verify_payment called without raw_payload/sig_header — "
@@ -659,105 +846,128 @@ class StripeGateway(PaymentGateway):
                 "error": "Webhook signature verification is required",
             }
         try:
-            event = self._verify_webhook_signature(raw_payload, sig_header)
+            self._verify_webhook_signature(raw_payload, sig_header)
         except PaymentGatewayError as exc:
             logger.error("Stripe webhook signature verification failed: %s", exc)
             return {"status": "failed", "error": "Invalid webhook signature"}
 
+        # The signature covers these exact bytes, so read the event from them
+        # as plain JSON (stripe>=15 event objects aren't dicts).
+        event = json.loads(raw_payload)
         event_type = event.get("type", "")
-        obj = event.get("data", {}).get("object", {})
+        obj = (event.get("data") or {}).get("object") or {}
 
         logger.info("Processing Stripe webhook event: %s", event_type)
 
         # ------------------------------------------------------------------
         if event_type == "checkout.session.completed":
-            internal_payment_id = obj.get("metadata", {}).get("payment_id")
+            internal_payment_id = (obj.get("metadata") or {}).get("payment_id")
             if not internal_payment_id:
-                return {"status": "error", "error": "No payment_id in metadata"}
+                return {"status": "ignored", "error": "No payment_id in metadata"}
 
-            try:
-                payment = SubscriptionPayment.objects.get(id=internal_payment_id)
-            except SubscriptionPayment.DoesNotExist:
-                return {"status": "failed", "error": "Payment not found"}
+            with transaction.atomic():
+                try:
+                    payment = (
+                        SubscriptionPayment.objects.select_for_update()
+                        .select_related("subscription", "subscription__plan")
+                        .get(id=int(internal_payment_id), payment_method="STRIPE")
+                    )
+                except (SubscriptionPayment.DoesNotExist, ValueError):
+                    return {"status": "failed", "error": "Payment not found"}
 
-            payment.status = "SUCCEEDED"
-            payment.paid_at = timezone.now()
-            payment.gateway_payment_id = obj.get("payment_intent", "")
-            payment.gateway_reference = obj.get("id", "")
-            payment.save()
+                if payment.status == "SUCCEEDED":
+                    return {"status": "success", "duplicate": True}
 
-            subscription = payment.subscription
-            subscription.gateway_subscription_id = obj.get("subscription", "")
-            subscription.gateway_customer_id = obj.get("customer", "")
-            subscription.save(
-                update_fields=["gateway_subscription_id", "gateway_customer_id"]
-            )
+                if obj.get("payment_status") not in ("paid", "no_payment_required"):
+                    # e.g. a delayed payment method; a later event settles it.
+                    return {"status": "pending"}
 
-            self._extend_subscription(subscription)
+                payment.status = "SUCCEEDED"
+                payment.paid_at = timezone.now()
+                payment.gateway_payment_id = (
+                    obj.get("payment_intent") or obj.get("invoice") or ""
+                )
+                payment.gateway_reference = obj.get("id", "")
+                payment.gateway_response = {"event_id": event.get("id", "")}
+                payment.save()
+
+                subscription = payment.subscription
+                subscription.gateway_subscription_id = obj.get("subscription") or ""
+                subscription.gateway_customer_id = obj.get("customer") or ""
+                subscription.save(
+                    update_fields=["gateway_subscription_id", "gateway_customer_id"]
+                )
+
+                extend_subscription(subscription)
 
             return {"status": "success", "payment": payment}
 
         # ------------------------------------------------------------------
-        elif event_type == "invoice.payment_succeeded":
-            stripe_sub_id = obj.get("subscription")
+        elif event_type in ("invoice.paid", "invoice.payment_succeeded"):
+            # The first invoice is the checkout itself, already handled by
+            # checkout.session.completed; only renewals are handled here.
+            if obj.get("billing_reason") == "subscription_create":
+                return {"status": "ignored"}
+
+            stripe_sub_id = self._invoice_subscription_id(obj)
             if not stripe_sub_id:
-                return {"status": "pending"}
+                return {"status": "ignored"}
 
-            try:
-                from tenancy.models import Subscription
-
-                subscription = Subscription.objects.get(
-                    gateway_subscription_id=stripe_sub_id
+            with transaction.atomic():
+                subscription = (
+                    Subscription.objects.select_for_update()
+                    .select_related("plan")
+                    .filter(gateway_subscription_id=stripe_sub_id)
+                    .first()
                 )
-            except Exception as exc:
-                # FIX #5: log instead of silently swallowing
-                logger.warning(
-                    "Stripe invoice.payment_succeeded: subscription %s not found: %s",
-                    stripe_sub_id,
-                    exc,
+                if subscription is None:
+                    logger.warning(
+                        "Stripe %s: subscription %s not found",
+                        event_type,
+                        stripe_sub_id,
+                    )
+                    return {"status": "ignored"}
+
+                invoice_id = obj.get("id", "")
+                # invoice.paid and invoice.payment_succeeded both arrive for
+                # the same invoice: record it once.
+                if SubscriptionPayment.objects.filter(
+                    payment_method="STRIPE",
+                    gateway_reference=invoice_id,
+                    status="SUCCEEDED",
+                ).exists():
+                    return {"status": "success", "duplicate": True}
+
+                amount_paid = Decimal(obj.get("amount_paid", 0)) / 100  # cents
+                payment = SubscriptionPayment.objects.create(
+                    subscription=subscription,
+                    amount=amount_paid,
+                    currency=(obj.get("currency") or "zar").upper(),
+                    payment_method="STRIPE",
+                    status="SUCCEEDED",
+                    paid_at=timezone.now(),
+                    gateway_payment_id=obj.get("payment_intent") or "",
+                    gateway_reference=invoice_id,
+                    gateway_response={"event_id": event.get("id", "")},
+                    description="Stripe automatic renewal",
                 )
-                return {"status": "pending"}
 
-            amount_paid = Decimal(obj.get("amount_paid", 0)) / 100  # Stripe sends cents
-            payment = SubscriptionPayment.objects.create(
-                subscription=subscription,
-                amount=amount_paid,
-                currency=obj.get("currency", "zar").upper(),
-                payment_method="STRIPE",
-                status="SUCCEEDED",
-                paid_at=timezone.now(),
-                gateway_payment_id=obj.get("payment_intent", ""),
-                gateway_reference=obj.get("id", ""),
-                description="Stripe automatic renewal",
-            )
+                extend_subscription(subscription)
 
-            self._extend_subscription(subscription)
             logger.info("Stripe renewal succeeded for subscription %s", stripe_sub_id)
             return {"status": "success", "payment": payment}
 
         # ------------------------------------------------------------------
         elif event_type == "invoice.payment_failed":
-            stripe_sub_id = obj.get("subscription")
+            stripe_sub_id = self._invoice_subscription_id(obj)
             if stripe_sub_id:
-                try:
-                    from tenancy.models import Subscription
-
-                    subscription = Subscription.objects.get(
-                        gateway_subscription_id=stripe_sub_id
-                    )
-                    # Don't immediately cancel — Stripe will retry.
-                    # Just flag as past_due.
-                    subscription.status = "PAST_DUE"
-                    subscription.save(update_fields=["status"])
+                # Don't cancel — Stripe retries the charge. Flag as past due.
+                updated = Subscription.objects.filter(
+                    gateway_subscription_id=stripe_sub_id, status="ACTIVE"
+                ).update(status="PAST_DUE")
+                if updated:
                     logger.warning(
                         "Stripe payment failed for subscription %s", stripe_sub_id
-                    )
-                except Exception as exc:
-                    # FIX #5: log instead of silently swallowing
-                    logger.error(
-                        "Stripe invoice.payment_failed: error updating subscription %s: %s",
-                        stripe_sub_id,
-                        exc,
                     )
             return {"status": "failed", "error": "Invoice payment failed"}
 
@@ -765,28 +975,38 @@ class StripeGateway(PaymentGateway):
         elif event_type == "customer.subscription.deleted":
             stripe_sub_id = obj.get("id")
             if stripe_sub_id:
-                try:
-                    from tenancy.models import Subscription
-
-                    subscription = Subscription.objects.get(
-                        gateway_subscription_id=stripe_sub_id
+                updated = (
+                    Subscription.objects.filter(gateway_subscription_id=stripe_sub_id)
+                    .exclude(status="CANCELLED")
+                    .update(
+                        status="CANCELLED",
+                        cancelled_at=timezone.now(),
+                        auto_renew=False,
                     )
-                    subscription.status = "CANCELLED"
-                    subscription.save(update_fields=["status"])
+                )
+                if updated:
                     logger.info("Stripe subscription %s cancelled", stripe_sub_id)
-                except Exception as exc:
-                    # FIX #5: log instead of silently swallowing
-                    logger.error(
-                        "Stripe customer.subscription.deleted: error updating subscription %s: %s",
-                        stripe_sub_id,
-                        exc,
-                    )
             return {"status": "success"}
 
         # ------------------------------------------------------------------
-        else:
-            logger.debug("Stripe webhook: unhandled event type '%s'", event_type)
-            return {"status": "pending"}
+        logger.debug("Stripe webhook: unhandled event type '%s'", event_type)
+        return {"status": "ignored"}
+
+    @staticmethod
+    def _invoice_subscription_id(invoice: dict) -> str:
+        """
+        The Stripe subscription an invoice belongs to. Newer API versions
+        (2025-03-31 onward) moved it from `invoice.subscription` to
+        `invoice.parent.subscription_details.subscription`; the webhook
+        payload follows whatever version the endpoint is set to, so read both.
+        """
+        sub = invoice.get("subscription")
+        if not sub:
+            parent = invoice.get("parent") or {}
+            sub = (parent.get("subscription_details") or {}).get("subscription")
+        if isinstance(sub, dict):
+            sub = sub.get("id")
+        return sub or ""
 
     def create_subscription(self, subscription, payment_token=None):
         """
@@ -829,9 +1049,45 @@ class StripeGateway(PaymentGateway):
                 "customer_id": customer_id,
             }
 
-        except self.stripe.error.StripeError as exc:
+        except self.stripe.StripeError as exc:
             logger.error("Stripe error creating subscription: %s", exc)
             raise PaymentGatewayError(str(exc)) from exc
+
+    def cancel_at_period_end(self, gateway_subscription_id):
+        """
+        Stop renewing: Stripe charges nothing more and ends the subscription
+        when the paid period runs out (sending customer.subscription.deleted).
+        """
+        try:
+            self.stripe.Subscription.modify(
+                gateway_subscription_id, cancel_at_period_end=True
+            )
+        except self.stripe.StripeError as exc:
+            logger.error(
+                "Stripe cancel_at_period_end %s failed: %s",
+                gateway_subscription_id,
+                exc,
+            )
+            return False
+        logger.info(
+            "Stripe subscription %s ends at period end", gateway_subscription_id
+        )
+        return True
+
+    def update_recurring_plan(self, subscription, plan):
+        """Bill `plan`'s price from the next renewal on (no proration)."""
+        sub_id = subscription.gateway_subscription_id
+        try:
+            stripe_sub = self.stripe.Subscription.retrieve(sub_id)
+            item_id = stripe_sub["items"]["data"][0]["id"]
+            self.stripe.Subscription.modify(
+                sub_id,
+                items=[{"id": item_id, "price": self._get_or_create_price(plan)}],
+                proration_behavior="none",
+            )
+        except (self.stripe.StripeError, KeyError, IndexError) as exc:
+            raise PaymentGatewayError(f"Stripe plan update failed: {exc}") from exc
+        logger.info("Stripe subscription %s now on plan %s", sub_id, plan.slug)
 
     def cancel_subscription(self, gateway_subscription_id):
         """Cancel a Stripe subscription immediately."""
@@ -842,7 +1098,7 @@ class StripeGateway(PaymentGateway):
             )
             logger.info("Cancelled Stripe subscription %s", gateway_subscription_id)
             return True
-        except self.stripe.error.StripeError as exc:
+        except self.stripe.StripeError as exc:
             logger.error(
                 "Stripe error cancelling subscription %s: %s",
                 gateway_subscription_id,
@@ -881,22 +1137,9 @@ class StripeGateway(PaymentGateway):
                 refund.status,
             )
             return {"refund_id": refund.id, "status": refund.status}
-        except self.stripe.error.StripeError as exc:
+        except self.stripe.StripeError as exc:
             logger.error("Stripe error creating refund: %s", exc)
             raise PaymentGatewayError(str(exc)) from exc
-
-    # ------------------------------------------------------------------
-    # Internal helpers
-    # ------------------------------------------------------------------
-
-    @staticmethod
-    def _extend_subscription(subscription):
-        period_days = subscription.plan.billing_period_days
-        new_end = (subscription.end_date or date.today()) + timedelta(days=period_days)
-        subscription.end_date = new_end
-        subscription.current_period_end = new_end
-        subscription.status = "ACTIVE"
-        subscription.save(update_fields=["end_date", "current_period_end", "status"])
 
 
 # ---------------------------------------------------------------------------
@@ -977,7 +1220,14 @@ def create_subscription_payment(subscription, gateway_name=None):
         gateway_name=gateway_name,
         tenant=subscription.tenant,
     )
+    missing = gateway.missing_settings()
+    if missing:
+        raise GatewayNotConfiguredError(
+            f"{type(gateway).__name__} is not configured; missing: {', '.join(missing)}"
+        )
     amount = subscription.plan.price
+    if amount <= 0:
+        raise PaymentGatewayError("This plan is free; there is nothing to pay.")
     description = f"{subscription.plan.name} - {subscription.tenant.name}"
     return gateway.create_payment(subscription, amount, description)
 
@@ -1002,6 +1252,57 @@ def process_payment_callback(gateway_name: str, data: dict, **kwargs):
         return gateway.verify_payment(None, data, **kwargs)
 
     return {"status": "error", "error": f"Unhandled gateway: {gateway_name}"}
+
+
+def gateway_name_for_subscription(subscription):
+    """
+    Which gateway runs this subscription's recurring billing, from the ID we
+    stored: Stripe subscription IDs start with 'sub_', PayFast tokens are UUIDs.
+    """
+    gw_id = subscription.gateway_subscription_id or ""
+    if not gw_id:
+        return None
+    return "stripe" if gw_id.startswith("sub_") else "payfast"
+
+
+def has_active_recurring_billing(subscription):
+    """True while a gateway is set to charge this subscription again."""
+    return bool(subscription.gateway_subscription_id) and subscription.auto_renew
+
+
+def stop_recurring_billing(subscription):
+    """
+    The tenant cancels: no further charges, access continues until
+    end_date, after which the daily lifecycle job marks it CANCELLED.
+
+    Raises PaymentGatewayError if the gateway refuses, so the tenant isn't
+    told "cancelled" while their card would still be charged.
+    """
+    gateway_name = gateway_name_for_subscription(subscription)
+    if gateway_name and subscription.auto_renew:
+        gateway = get_payment_gateway(gateway_name)
+        if not gateway.cancel_at_period_end(subscription.gateway_subscription_id):
+            raise PaymentGatewayError(
+                "The payment provider did not confirm the cancellation."
+            )
+    subscription.auto_renew = False
+    subscription.cancelled_at = timezone.now()
+    subscription.save(update_fields=["auto_renew", "cancelled_at"])
+    logger.info("Subscription %s will not renew", subscription.id)
+
+
+def change_subscription_plan(subscription, plan):
+    """
+    Move the subscription to `plan`. With recurring billing running, the
+    gateway charges the new price from the next renewal on; otherwise the
+    new price applies to the next payment the tenant makes.
+    """
+    if has_active_recurring_billing(subscription):
+        gateway = get_payment_gateway(gateway_name_for_subscription(subscription))
+        gateway.update_recurring_plan(subscription, plan)
+    subscription.plan = plan
+    subscription.save(update_fields=["plan"])
+    logger.info("Subscription %s moved to plan %s", subscription.id, plan.slug)
 
 
 def cancel_tenant_subscription(subscription):

@@ -182,6 +182,10 @@ class Subscription(models.Model):
         max_length=200, blank=True, help_text="Payment gateway subscription ID"
     )
 
+    # Billing emails already sent, keyed by kind + the date they were about,
+    # so the daily lifecycle job never sends the same reminder twice.
+    reminders_sent = models.JSONField(default=dict, blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
