@@ -857,7 +857,9 @@ class ShopUserViewSet(viewsets.ModelViewSet):
                     "MANAGER users cannot assign the ADMIN or ACCOUNTANT role."
                 )
             if actor_role not in ("ADMIN", "MANAGER") and role != "CASHIER":
-                raise PermissionDenied("Regular users can only assign the CASHIER role.")
+                raise PermissionDenied(
+                    "Regular users can only assign the CASHIER role."
+                )
 
         for shop_id in validated_data.get("shop_ids") or []:
             if not actor.can_access_shop(shop_id):

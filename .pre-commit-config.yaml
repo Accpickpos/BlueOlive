@@ -1,0 +1,49 @@
+# Runs the same checks as the "Lint & Security" job in .github/workflows/ci.yml,
+# with the same pinned versions, before every commit, so CI doesn't fail on them.
+# black/isort rewrite files in place: if they change anything, the commit stops;
+# `git add` the changes and commit again.
+#
+# One-time setup per clone:
+#   pip install pre-commit
+#   pre-commit install
+# Check everything:  pre-commit run --all-files
+#
+# Keep versions and args in sync with ci.yml.
+repos:
+  - repo: local
+    hooks:
+      - id: isort
+        name: isort
+        entry: isort --profile black
+        language: python
+        additional_dependencies: ["isort==9.0.1"]
+        types: [python]
+        files: ^backend/core/
+        exclude: /(migrations|__pycache__)/
+
+      - id: black
+        name: black
+        entry: black
+        language: python
+        additional_dependencies: ["black==26.5.1"]
+        types: [python]
+        files: ^backend/core/
+        exclude: /(migrations|__pycache__)/
+
+      - id: flake8
+        name: flake8
+        entry: flake8 --max-line-length=120 --extend-ignore=E501,F401,E203
+        language: python
+        additional_dependencies: ["flake8==7.3.0"]
+        types: [python]
+        files: ^backend/core/
+        exclude: /(migrations|__pycache__)/
+
+      - id: bandit
+        name: bandit (security)
+        entry: bandit --confidence-level medium --skip B101 -q
+        language: python
+        additional_dependencies: ["bandit==1.9.4"]
+        types: [python]
+        files: ^backend/core/
+        exclude: /(migrations|__pycache__)/

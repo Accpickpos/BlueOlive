@@ -303,6 +303,8 @@ class CashSaleBaseTaxAndCostTestCase(TestCase):
         line = CashSale.objects.get(pk=response.data["id"]).lines.get()
         self.assertEqual(line.tax_code, 5)
         # 15% (base code 5), not 14% (code 1): 4949.10 x 0.15 = 742.365
-        self.assertAlmostEqual(line.vat_amount, Decimal("742.365"), delta=Decimal("0.01"))
+        self.assertAlmostEqual(
+            line.vat_amount, Decimal("742.365"), delta=Decimal("0.01")
+        )
         self.assertEqual(line.cost_price, Decimal("3666.00"))
         self.assertEqual(line.line_profit, Decimal("1283.10"))

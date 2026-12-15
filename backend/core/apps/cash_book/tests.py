@@ -72,13 +72,17 @@ class VATServiceTest(TestCase):
 
     def test_rate_follows_admin_tax_code(self):
         TaxCode.objects.filter(code=1).update(rate=Decimal("16.00"))
-        vat = VATService.calculate_vat(Decimal("100.00"), tax_code=1, is_inclusive=False)
+        vat = VATService.calculate_vat(
+            Decimal("100.00"), tax_code=1, is_inclusive=False
+        )
         self.assertAlmostEqual(vat, Decimal("16.00"), places=2)
         self.assertEqual(VATService.get_vat_rate(), Decimal("0.16"))
 
     def test_spec_codes_2_to_4_use_admin_rate_when_set_up(self):
         TaxCode.objects.create(code=4, description="Foreign", rate=Decimal("5.00"))
-        vat = VATService.calculate_vat(Decimal("100.00"), tax_code=4, is_inclusive=False)
+        vat = VATService.calculate_vat(
+            Decimal("100.00"), tax_code=4, is_inclusive=False
+        )
         self.assertAlmostEqual(vat, Decimal("5.00"), places=2)
 
     def test_standard_code_missing_from_admin_is_rejected(self):
@@ -431,7 +435,9 @@ class ExpenseMonthSummaryAPITest(APITestCase):
             c["category"]: Decimal(str(c["value"])) for c in response.data["categories"]
         }
         # Rent: invoice less expense return; Electricity: last month excluded.
-        self.assertEqual(by_name, {"Rent": Decimal("800.00"), "Electricity": Decimal("150.00")})
+        self.assertEqual(
+            by_name, {"Rent": Decimal("800.00"), "Electricity": Decimal("150.00")}
+        )
         self.assertEqual(response.data["categories"][0]["category"], "Rent")
 
     def test_other_month_and_bad_params(self):

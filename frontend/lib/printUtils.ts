@@ -140,14 +140,15 @@ function watermarkHtml(isCopy?: boolean): string {
  * Generate print-friendly HTML for an invoice
  */
 export function generateInvoicePrintHTML(invoice: PrintableDoc, shop: ShopPrintInfo | null, tenant: TenantPrintInfo | null, isCopy?: boolean): string {
-  const lineItems = (invoice.line_items as PrintableDoc[] | undefined) || [];
-  const debtor = invoice.debtor as PrintableDoc | undefined;
+  // The API returns invoice lines as `lines`; `line_items` kept as a fallback.
+  const lineItems = ((invoice.lines || invoice.line_items) as PrintableDoc[] | undefined) || [];
+  const debtor = (invoice.debtor && typeof invoice.debtor === 'object' ? invoice.debtor : undefined) as PrintableDoc | undefined;
   const subtotal = lineItems.reduce((sum: number, item) => {
     const itemTotal = Number(item.quantity || 0) * Number(item.unit_price || item.selling_price || 0);
     const discount = itemTotal * (Number(item.discount_percentage || 0) / 100);
     return sum + itemTotal - discount;
   }, 0);
-  const tax = Number(invoice.tax_amount || 0);
+  const tax = Number(invoice.vat_amount ?? invoice.tax_amount ?? 0);
   const total = Number(invoice.total_amount) || subtotal + tax;
 
   // Use shop logo if available, otherwise use tenant company info
@@ -165,8 +166,8 @@ export function generateInvoicePrintHTML(invoice: PrintableDoc, shop: ShopPrintI
     const discountedTotal = itemTotal * (1 - Number(item.discount_percentage || 0) / 100);
     return `
         <tr>
-          <td>${escapeHtml(item.description || item.stock_code || 'Item')}</td>
-          <td class="text-center">${escapeHtml(item.quantity || 0)}</td>
+          <td>${item.stock_code ? `<strong>${escapeHtml(item.stock_code)}</strong> ` : ''}${escapeHtml(item.description || 'Item')}</td>
+          <td class="text-center">${escapeHtml(formatQty(item.quantity || 0))}</td>
           <td class="text-right">${formatCurrency(Number(item.unit_price || item.selling_price || 0))}</td>
           <td class="text-right">${escapeHtml(item.discount_percentage || 0)}%</td>
           <td class="text-right">${formatCurrency(discountedTotal)}</td>
@@ -248,8 +249,10 @@ ${COPY_WATERMARK_CSS}
       <div class="invoice-details">
         <div class="value"><span class="label">Date:</span> ${escapeHtml(invoice.invoice_date || '')}</div>
         ${invoice.due_date ? `<div class="value"><span class="label">Due Date:</span> ${escapeHtml(invoice.due_date)}</div>` : ''}
-        <div class="value"><span class="label">Status:</span> ${escapeHtml(invoice.status || 'Draft')}</div>
-        ${invoice.customer_ref ? `<div class="value"><span class="label">Ref:</span> ${escapeHtml(invoice.customer_ref)}</div>` : ''}
+        <div class="value"><span class="label">Status:</span> ${escapeHtml(invoice.status_display || invoice.status || 'Draft')}</div>
+        ${invoice.debtor_account_number ? `<div class="value"><span class="label">Account:</span> ${escapeHtml(invoice.debtor_account_number)}</div>` : ''}
+        ${invoice.order_number ? `<div class="value"><span class="label">Order No:</span> ${escapeHtml(invoice.order_number)}</div>` : ''}
+        ${(invoice.customer_reference || invoice.customer_ref) ? `<div class="value"><span class="label">Ref:</span> ${escapeHtml(invoice.customer_reference || invoice.customer_ref)}</div>` : ''}
       </div>
     </div>
 
@@ -740,6 +743,254 @@ function lineItemsFrom(lines: PrintableDoc[] | undefined): GenericDocumentLine[]
     discount_percentage: Number(l.discount_percentage || 0),
     line_total: Number(l.line_total || 0),
   }));
+}
+
+// ============================================================
+// DELIVERY NOTE (proof of delivery) — items and quantities only, no
+// prices or totals, with a signature block for the customer to sign on
+// receipt. Built from an invoice or a cash sale.
+// ============================================================
+
+interface DeliveryNoteData {
+  number: string;
+  sourceLabel: string; // e.g. "Invoice No" / "Cash Sale No"
+  sourceNumber: string;
+  date: string;
+  customerName: string;
+  accountNumber?: string;
+  deliveryName?: string;
+  deliveryLines: string[];
+  deliveryPhone?: string;
+  orderNumber?: string;
+  customerReference?: string;
+  lines: { stock_code: string; description: string; quantity: string }[];
+}
+
+function formatQty(value: unknown): string {
+  const n = Number(value);
+  if (value === null || value === undefined || value === '' || !Number.isFinite(n)) return String(value ?? '');
+  return Number.isInteger(n) ? String(n) : n.toFixed(2);
+}
+
+function deliveryNoteFromInvoice(invoice: PrintableDoc): DeliveryNoteData {
+  const debtor = invoice.debtor as PrintableDoc | undefined;
+  const lines = ((invoice.lines || invoice.line_items) as PrintableDoc[] | undefined) || [];
+  const invNo = String(invoice.invoice_number || invoice.id || '');
+  return {
+    number: `DN-${invNo}`,
+    sourceLabel: 'Invoice No',
+    sourceNumber: invNo,
+    date: String(invoice.invoice_date || ''),
+    customerName: String(invoice.debtor_name || (debtor && typeof debtor === 'object' ? debtor.name : '') || ''),
+    accountNumber: invoice.debtor_account_number ? String(invoice.debtor_account_number) : undefined,
+    deliveryName: invoice.delivery_name ? String(invoice.delivery_name) : undefined,
+    deliveryLines: [invoice.delivery_address_line1, invoice.delivery_address_line2].filter(Boolean).map(String),
+    deliveryPhone: invoice.delivery_telephone ? String(invoice.delivery_telephone) : undefined,
+    orderNumber: invoice.order_number ? String(invoice.order_number) : undefined,
+    customerReference: invoice.customer_reference ? String(invoice.customer_reference) : undefined,
+    lines: lines.map((l) => ({
+      stock_code: String(l.stock_code || l.item_code || ''),
+      description: String(l.description || 'Item'),
+      quantity: formatQty(l.quantity),
+    })),
+  };
+}
+
+function deliveryNoteFromCashSale(sale: PrintableDoc): DeliveryNoteData {
+  const lines = (sale.lines as PrintableDoc[] | undefined) || [];
+  const saleNo = String(sale.sale_number || `CS-${sale.id}`);
+  return {
+    number: `DN-${saleNo}`,
+    sourceLabel: 'Cash Sale No',
+    sourceNumber: saleNo,
+    date: String(sale.sale_date || ''),
+    customerName: String(sale.customer_name || 'Cash Customer'),
+    deliveryLines: sale.delivery_address ? [String(sale.delivery_address)] : [],
+    deliveryPhone: sale.telephone ? String(sale.telephone) : undefined,
+    orderNumber: sale.order_number ? String(sale.order_number) : undefined,
+    lines: lines.map((l) => ({
+      stock_code: String(l.stock_code || ''),
+      description: String(l.description || 'Item'),
+      quantity: formatQty(l.quantity),
+    })),
+  };
+}
+
+export function generateDeliveryNoteHTML(note: DeliveryNoteData, shop: ShopPrintInfo | null, tenant: TenantPrintInfo | null): string {
+  const companyName = shop?.name || tenant?.company_name || 'Company Name';
+  const companyAddress = shop?.address || tenant?.company_address || '';
+  const companyPhone = shop?.phone || tenant?.phone || '';
+  const companyEmail = shop?.email || tenant?.email || '';
+  const logoUrl = isSafeImageUrl(shop?.logo) ? shop.logo : null;
+
+  const totalQty = note.lines.reduce((sum, l) => sum + (Number(l.quantity) || 0), 0);
+
+  const rowsHtml = note.lines.length
+    ? note.lines.map((l, i) => `
+        <tr>
+          <td class="text-center">${i + 1}</td>
+          <td>${escapeHtml(l.stock_code)}</td>
+          <td>${escapeHtml(l.description)}</td>
+          <td class="text-center qty">${escapeHtml(l.quantity)}</td>
+          <td class="tick"></td>
+        </tr>`).join('')
+    : '<tr><td colspan="5" class="text-center" style="color:#999;">No items</td></tr>';
+
+  const deliverTo = note.deliveryName || note.customerName;
+
+  return `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <title>Delivery Note ${escapeHtml(note.number)}</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { font-family: Arial, sans-serif; font-size: 12px; line-height: 1.4; color: #333; }
+    .container { max-width: 800px; margin: 0 auto; padding: 20px; }
+    .header { display: flex; justify-content: space-between; margin-bottom: 24px; }
+    .company-name { font-size: 22px; font-weight: bold; color: #1a1a1a; margin-bottom: 4px; }
+    .company-details { font-size: 12px; color: #666; }
+    .logo-container { width: 150px; height: 70px; margin-bottom: 8px; }
+    .logo-container img { max-width: 100%; max-height: 100%; object-fit: contain; }
+    .document-title { font-size: 26px; font-weight: bold; text-align: right; }
+    .doc-number { font-size: 14px; color: #666; text-align: right; }
+    .details { display: flex; justify-content: space-between; gap: 24px; margin-bottom: 24px; }
+    .box { flex: 1; border: 1px solid #ddd; padding: 10px; }
+    .label { font-weight: bold; color: #666; }
+    table { width: 100%; border-collapse: collapse; margin-bottom: 8px; }
+    th { background: #f5f5f5; padding: 8px; text-align: left; border: 1px solid #ccc; }
+    td { padding: 8px; border: 1px solid #ddd; }
+    .text-center { text-align: center; }
+    .qty { font-weight: bold; font-size: 13px; }
+    .tick { width: 90px; }
+    .summary { text-align: right; margin-bottom: 30px; font-weight: bold; }
+    .pod { border: 2px solid #333; padding: 14px; page-break-inside: avoid; }
+    .pod h3 { font-size: 14px; margin-bottom: 6px; }
+    .pod p { font-size: 11px; color: #555; margin-bottom: 18px; }
+    .sig-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 26px 30px; }
+    .sig-line { border-bottom: 1px solid #333; height: 28px; }
+    .sig-label { font-size: 11px; color: #666; margin-top: 3px; }
+    .footer { margin-top: 24px; text-align: center; font-size: 11px; color: #999; }
+    @media print {
+      body { -webkit-print-color-adjust: exact; }
+      .container { padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        ${logoUrl ? `<div class="logo-container"><img src="${escapeHtml(logoUrl)}" alt="${escapeHtml(companyName)}" /></div>` : ''}
+        <div class="company-name">${escapeHtml(companyName)}</div>
+        ${companyAddress ? `<div class="company-details">${escapeHtml(companyAddress).replace(/\n/g, '<br>')}</div>` : ''}
+        ${companyPhone ? `<div class="company-details">Tel: ${escapeHtml(companyPhone)}</div>` : ''}
+        ${companyEmail ? `<div class="company-details">Email: ${escapeHtml(companyEmail)}</div>` : ''}
+      </div>
+      <div>
+        <div class="document-title">DELIVERY NOTE</div>
+        <div class="doc-number">${escapeHtml(note.number)}</div>
+      </div>
+    </div>
+
+    <div class="details">
+      <div class="box">
+        <div class="label">Deliver To:</div>
+        <div style="font-weight: bold;">${escapeHtml(deliverTo)}</div>
+        ${note.deliveryName && note.customerName && note.deliveryName !== note.customerName ? `<div>Customer: ${escapeHtml(note.customerName)}</div>` : ''}
+        ${note.deliveryLines.map((l) => `<div>${escapeHtml(l)}</div>`).join('')}
+        ${note.deliveryPhone ? `<div>Tel: ${escapeHtml(note.deliveryPhone)}</div>` : ''}
+        ${note.accountNumber ? `<div>Account: ${escapeHtml(note.accountNumber)}</div>` : ''}
+      </div>
+      <div class="box">
+        <div><span class="label">Date:</span> ${escapeHtml(note.date)}</div>
+        <div><span class="label">${escapeHtml(note.sourceLabel)}:</span> ${escapeHtml(note.sourceNumber)}</div>
+        ${note.orderNumber ? `<div><span class="label">Order No:</span> ${escapeHtml(note.orderNumber)}</div>` : ''}
+        ${note.customerReference ? `<div><span class="label">Customer Ref:</span> ${escapeHtml(note.customerReference)}</div>` : ''}
+      </div>
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th class="text-center" style="width:40px;">#</th>
+          <th style="width:120px;">Stock Code</th>
+          <th>Description</th>
+          <th class="text-center" style="width:80px;">Qty</th>
+          <th class="text-center tick">Qty Received</th>
+        </tr>
+      </thead>
+      <tbody>${rowsHtml}</tbody>
+    </table>
+    <div class="summary">Total items: ${note.lines.length} &nbsp;|&nbsp; Total quantity: ${escapeHtml(formatQty(totalQty))}</div>
+
+    <div class="pod">
+      <h3>PROOF OF DELIVERY</h3>
+      <p>I confirm that the goods listed above were received in good order and condition, unless noted below.</p>
+      <div class="sig-grid">
+        <div><div class="sig-line"></div><div class="sig-label">Received by (print name)</div></div>
+        <div><div class="sig-line"></div><div class="sig-label">Signature</div></div>
+        <div><div class="sig-line"></div><div class="sig-label">ID / Employee No.</div></div>
+        <div><div class="sig-line"></div><div class="sig-label">Date &amp; Time received</div></div>
+        <div><div class="sig-line"></div><div class="sig-label">Delivered by (driver)</div></div>
+        <div><div class="sig-line"></div><div class="sig-label">Vehicle Reg.</div></div>
+      </div>
+      <div style="margin-top: 22px;">
+        <div class="sig-label" style="margin-bottom: 4px;">Remarks / shortages / damages:</div>
+        <div class="sig-line"></div>
+        <div class="sig-line"></div>
+      </div>
+    </div>
+
+    <div class="footer">
+      <p>${escapeHtml(companyName)} &mdash; ${escapeHtml(note.sourceLabel)} ${escapeHtml(note.sourceNumber)}</p>
+    </div>
+  </div>
+</body>
+</html>
+  `;
+}
+
+/**
+ * Print a price-free delivery note / proof of delivery for an invoice or cash sale.
+ */
+export async function printDeliveryNote(doc: PrintableDoc, source: 'invoice' | 'cash_sale'): Promise<void> {
+  const [shop, tenant] = await Promise.all([getShopForPrint(), getTenantForPrint()]);
+  const note = source === 'invoice' ? deliveryNoteFromInvoice(doc) : deliveryNoteFromCashSale(doc);
+  openPrintWindow(generateDeliveryNoteHTML(note, shop, tenant));
+}
+
+/**
+ * Email a delivery note (no prices) for an invoice or cash sale.
+ */
+export async function emailDeliveryNote(
+  doc: PrintableDoc,
+  source: 'invoice' | 'cash_sale',
+  recipientEmail: string
+): Promise<{ success: boolean; message: string }> {
+  try {
+    const [shop, tenant] = await Promise.all([getShopForPrint(), getTenantForPrint()]);
+    const note = source === 'invoice' ? deliveryNoteFromInvoice(doc) : deliveryNoteFromCashSale(doc);
+    const html = generateDeliveryNoteHTML(note, shop, tenant);
+
+    await api.post('/api/settings/email-document/', {
+      document_type: 'delivery_note',
+      document_id: doc.id,
+      document_number: note.number,
+      recipient_email: recipientEmail,
+      html_content: html,
+      subject: `Delivery Note ${note.number} from ${shop?.name || tenant?.company_name || 'Company'}`,
+    });
+
+    return { success: true, message: 'Delivery note sent successfully!' };
+  } catch (error: unknown) {
+    console.error('Failed to email delivery note:', error);
+    return {
+      success: false,
+      message: (error as MaybeAxiosError).response?.data?.error || (error as MaybeAxiosError).response?.data?.detail || (error as MaybeAxiosError).message || 'Failed to send delivery note email',
+    };
+  }
 }
 
 // ----- Cash Sale -----

@@ -26,8 +26,8 @@ from apps.general_ledger.urls import urlpatterns as general_ledger_urls
 from apps.messaging.urls import urlpatterns as messaging_urls
 from apps.pos.urls import router as pos_router
 from apps.purchase_orders.urls import router as purchase_orders_router
-from apps.settings.urls import router as settings_router
 from apps.settings.tax_views import TaxRatesView
+from apps.settings.urls import router as settings_router
 from apps.settings.views import EmailDocumentView
 from apps.stock_control.urls import router as stock_control_router
 from apps.stockfinder.urls import router as stockfinder_router

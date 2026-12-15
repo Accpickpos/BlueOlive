@@ -782,7 +782,9 @@ CELERY_BEAT_SCHEDULE = {
 # Losing this key makes the stored secrets in every backup unreadable - keep a
 # copy somewhere other than the server.
 FIELD_ENCRYPTION_KEYS = [
-    k.strip() for k in os.environ.get("FIELD_ENCRYPTION_KEYS", "").split(",") if k.strip()
+    k.strip()
+    for k in os.environ.get("FIELD_ENCRYPTION_KEYS", "").split(",")
+    if k.strip()
 ]
 
 # Backups (tenancy/backups.py, docs/BACKUPS.md)

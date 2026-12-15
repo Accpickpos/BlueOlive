@@ -1,10 +1,9 @@
 from decimal import Decimal
 
+from apps.settings.tax import vat_fraction_for_code
 from django.core.validators import MinValueValidator
 from django.db import models
 from django.utils import timezone
-
-from apps.settings.tax import vat_fraction_for_code
 
 
 class PurchaseOrder(models.Model):

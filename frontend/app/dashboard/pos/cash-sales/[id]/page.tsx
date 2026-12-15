@@ -6,7 +6,10 @@ import { usePOSAPI } from '@/lib/posApi';
 import { useRouter, useParams } from 'next/navigation';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { Loader2, ArrowLeft, Printer, FileText } from 'lucide-react';
+import { Loader2, ArrowLeft, Printer, FileText, Truck, Mail } from 'lucide-react';
+import { printCashSale, printDeliveryNote, emailCashSale, emailDeliveryNote } from '@/lib/printUtils';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
 import {
   Dialog,
   DialogContent,
@@ -36,6 +39,36 @@ export default function CashSaleDetailPage() {
   const [selectedDebtor, setSelectedDebtor] = useState<{ account_number: string; name: string } | null>(null);
   const [converting, setConverting] = useState(false);
   const [convertError, setConvertError] = useState<string | null>(null);
+
+  const [emailDialogOpen, setEmailDialogOpen] = useState(false);
+  const [emailAddress, setEmailAddress] = useState('');
+  const [emailDocType, setEmailDocType] = useState<'cash_sale' | 'delivery_note'>('delivery_note');
+  const [sendingEmail, setSendingEmail] = useState(false);
+  const [emailResult, setEmailResult] = useState<{ success: boolean; message: string } | null>(null);
+
+  const openEmailDialog = (docType: 'cash_sale' | 'delivery_note') => {
+    setEmailDocType(docType);
+    setEmailResult(null);
+    setEmailDialogOpen(true);
+  };
+
+  const handleSendEmail = async () => {
+    if (!emailAddress || !sale) return;
+    setSendingEmail(true);
+    setEmailResult(null);
+    const result = emailDocType === 'delivery_note'
+      ? await emailDeliveryNote(sale, 'cash_sale', emailAddress)
+      : await emailCashSale(sale, emailAddress);
+    setEmailResult(result);
+    setSendingEmail(false);
+    if (result.success) {
+      setTimeout(() => {
+        setEmailDialogOpen(false);
+        setEmailAddress('');
+        setEmailResult(null);
+      }, 2000);
+    }
+  };
 
   const handleConvert = async () => {
     if (!selectedDebtor) {
@@ -147,9 +180,17 @@ export default function CashSaleDetailPage() {
                 Convert to Account Sale
               </Button>
             )}
-            <Button variant="outline">
+            <Button variant="outline" onClick={() => printCashSale(sale)}>
               <Printer className="h-4 w-4 mr-2" />
               Print
+            </Button>
+            <Button variant="outline" onClick={() => printDeliveryNote(sale, 'cash_sale')}>
+              <Truck className="h-4 w-4 mr-2" />
+              Delivery Note
+            </Button>
+            <Button variant="outline" onClick={() => openEmailDialog('delivery_note')}>
+              <Mail className="h-4 w-4 mr-2" />
+              Email
             </Button>
           </div>
         </div>
@@ -287,6 +328,64 @@ export default function CashSaleDetailPage() {
               ) : (
                 'Convert'
               )}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={emailDialogOpen} onOpenChange={setEmailDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{emailDocType === 'delivery_note' ? 'Email Delivery Note' : 'Email Cash Sale'}</DialogTitle>
+            <DialogDescription>
+              {emailDocType === 'delivery_note'
+                ? 'Send a delivery note (items and quantities only, no prices).'
+                : 'Send a copy of this cash sale slip.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="grid gap-4 py-4">
+            <div className="flex gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant={emailDocType === 'delivery_note' ? 'default' : 'outline'}
+                onClick={() => setEmailDocType('delivery_note')}
+              >
+                <Truck className="h-4 w-4 mr-2" />
+                Delivery Note
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={emailDocType === 'cash_sale' ? 'default' : 'outline'}
+                onClick={() => setEmailDocType('cash_sale')}
+              >
+                Cash Sale
+              </Button>
+            </div>
+            <div className="grid gap-2">
+              <Label htmlFor="cash-sale-email">Email</Label>
+              <Input
+                id="cash-sale-email"
+                type="email"
+                placeholder="customer@example.com"
+                value={emailAddress}
+                onChange={(e) => setEmailAddress(e.target.value)}
+              />
+            </div>
+            {emailResult && (
+              <p className={emailResult.success ? 'text-sm text-green-600' : 'text-sm text-red-600'}>
+                {emailResult.message}
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setEmailDialogOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleSendEmail} disabled={!emailAddress || sendingEmail}>
+              {sendingEmail ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Mail className="h-4 w-4 mr-2" />}
+              {sendingEmail ? 'Sending...' : 'Send Email'}
             </Button>
           </DialogFooter>
         </DialogContent>
