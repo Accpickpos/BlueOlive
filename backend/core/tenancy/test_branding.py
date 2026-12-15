@@ -9,7 +9,6 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import TestCase, override_settings
 from PIL import Image
 from rest_framework.test import APIRequestFactory, force_authenticate
-
 from tenancy.branding import shop_logo, tenant_branding
 from tenancy.models import Shop, Tenant
 from tenancy.signals import setup_inline

@@ -7,8 +7,8 @@ import { useRouter, useParams } from 'next/navigation';
 import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
-import { ArrowLeft, Printer, Share2, Loader2, Mail, CheckCircle2, Percent, PencilLine } from 'lucide-react';
-import { printInvoice, emailInvoice } from '@/lib/printUtils';
+import { ArrowLeft, Printer, Share2, Loader2, Mail, CheckCircle2, Percent, PencilLine, Truck } from 'lucide-react';
+import { printInvoice, emailInvoice, printDeliveryNote, emailDeliveryNote } from '@/lib/printUtils';
 import { GrossProfitDisplay, GPBadge } from '@/components/pos/GrossProfitDisplay';
 import {
   Dialog,
@@ -49,6 +49,7 @@ export default function InvoiceDetail() {
   const [error, setError] = useState<string | null>(null);
   const [emailDialogOpen, setEmailDialogOpen] = useState(false);
   const [emailAddress, setEmailAddress] = useState('');
+  const [emailDocType, setEmailDocType] = useState<'invoice' | 'delivery_note'>('invoice');
   const [sendingEmail, setSendingEmail] = useState(false);
   const [emailSent, setEmailSent] = useState(false);
   const [paymentDialogOpen, setPaymentDialogOpen] = useState(false);
@@ -112,7 +113,9 @@ export default function InvoiceDetail() {
     
     setSendingEmail(true);
     try {
-      const result = await emailInvoice(invoice, emailAddress);
+      const result = emailDocType === 'delivery_note'
+        ? await emailDeliveryNote(invoice, 'invoice', emailAddress)
+        : await emailInvoice(invoice, emailAddress);
       if (result.success) {
         setEmailSent(true);
         setTimeout(() => {
@@ -300,14 +303,15 @@ export default function InvoiceDetail() {
     );
   }
 
-  const lineItems = invoice.line_items || [];
+  // The API returns invoice lines as `lines` (DRF decimals arrive as strings).
+  const lineItems = invoice.lines || invoice.line_items || [];
   const subtotal = lineItems.reduce((sum: number, item: any) => {
-    const itemTotal = (item.quantity || 0) * (item.unit_price || item.selling_price || 0);
-    const discount = itemTotal * ((item.discount_percentage || 0) / 100);
+    const itemTotal = Number(item.quantity || 0) * Number(item.unit_price || item.selling_price || 0);
+    const discount = itemTotal * (Number(item.discount_percentage || 0) / 100);
     return sum + itemTotal - discount;
   }, 0);
-  
-  const tax = Number(invoice.tax_amount) || 0;
+
+  const tax = Number(invoice.vat_amount ?? invoice.tax_amount) || 0;
   const total = Number(invoice.total_amount) || Number(subtotal) + tax;
 
   return (
@@ -366,7 +370,11 @@ export default function InvoiceDetail() {
               <Printer className="h-4 w-4 mr-2" />
               Print
             </Button>
-            <Button variant="outline" size="sm" onClick={() => setEmailDialogOpen(true)}>
+            <Button variant="outline" size="sm" onClick={() => printDeliveryNote(invoice, 'invoice')}>
+              <Truck className="h-4 w-4 mr-2" />
+              Delivery Note
+            </Button>
+            <Button variant="outline" size="sm" onClick={() => { setEmailDocType('invoice'); setEmailDialogOpen(true); }}>
               <Share2 className="h-4 w-4 mr-2" />
               Share
             </Button>
@@ -442,8 +450,10 @@ export default function InvoiceDetail() {
                 </thead>
                 <tbody>
                   {lineItems.map((item: any, index: number) => {
-                    const itemTotal = (item.quantity || 0) * (item.unit_price || item.selling_price || 0);
-                    const discount = itemTotal * ((item.discount_percentage || 0) / 100);
+                    const qty = Number(item.quantity || 0);
+                    const unitPrice = Number(item.unit_price || item.selling_price || 0);
+                    const itemTotal = qty * unitPrice;
+                    const discount = itemTotal * (Number(item.discount_percentage || 0) / 100);
                     const lineTotal = itemTotal - discount;
 
                     return (
@@ -453,15 +463,15 @@ export default function InvoiceDetail() {
                           <p className="text-sm text-slate-500">{item.description}</p>
                         </td>
                         <td className="text-center py-3 px-4">{item.quantity}</td>
-                        <td className="text-right py-3 px-4">R{(item.unit_price || item.selling_price || 0).toFixed(2)}</td>
+                        <td className="text-right py-3 px-4">R{unitPrice.toFixed(2)}</td>
                         <td className="text-right py-3 px-4">{item.discount_percentage || 0}%</td>
                         <td className="text-right py-3 px-4 font-medium">R{lineTotal.toFixed(2)}</td>
                         <td className="text-right py-3 px-4">
                           {item.cost_price !== undefined && (
                             <GPBadge
-                              sellingPrice={item.unit_price || item.selling_price || 0}
-                              costPrice={item.cost_price || 0}
-                              quantity={item.quantity || 1}
+                              sellingPrice={unitPrice}
+                              costPrice={Number(item.cost_price || 0)}
+                              quantity={qty || 1}
                             />
                           )}
                         </td>
@@ -544,12 +554,36 @@ export default function InvoiceDetail() {
       <Dialog open={emailDialogOpen} onOpenChange={setEmailDialogOpen}>
         <DialogContent>
           <DialogHeader>
-            <DialogTitle>Email Invoice</DialogTitle>
+            <DialogTitle>{emailDocType === 'delivery_note' ? 'Email Delivery Note' : 'Email Invoice'}</DialogTitle>
             <DialogDescription>
-              Enter the email address to send this invoice to.
+              {emailDocType === 'delivery_note'
+                ? 'Send a delivery note (items and quantities only, no prices).'
+                : 'Enter the email address to send this invoice to.'}
             </DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 py-4">
+            <div className="grid grid-cols-4 items-center gap-4">
+              <Label className="text-right">Document</Label>
+              <div className="col-span-3 flex gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={emailDocType === 'invoice' ? 'default' : 'outline'}
+                  onClick={() => setEmailDocType('invoice')}
+                >
+                  Invoice
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={emailDocType === 'delivery_note' ? 'default' : 'outline'}
+                  onClick={() => setEmailDocType('delivery_note')}
+                >
+                  <Truck className="h-4 w-4 mr-2" />
+                  Delivery Note
+                </Button>
+              </div>
+            </div>
             <div className="grid grid-cols-4 items-center gap-4">
               <Label htmlFor="email" className="text-right">
                 Email

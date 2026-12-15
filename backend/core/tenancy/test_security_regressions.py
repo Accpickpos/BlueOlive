@@ -61,7 +61,8 @@ class ShopUserAssignmentTest(SimpleTestCase):
         manager = _user("MANAGER", accessible={10}, pk=5)
         manager.can_edit_user = lambda other: True  # target was created by them
         view = self._viewset(manager, target=SimpleNamespace(created_by_id=5))
-        serializer = self._serializer({"role": "ADMIN", "password": "known"})
+        payload = {"role": "ADMIN", "password": "known"}  # nosec B105
+        serializer = self._serializer(payload)
 
         with self.assertRaises(PermissionDenied):
             view.perform_update(serializer)
@@ -206,7 +207,8 @@ class CreditorsImportAccessTest(SimpleTestCase):
             for role in ("CASHIER", "MANAGER", "STAFF", "ACCOUNTANT"):
                 with self.subTest(view=name, role=role):
                     request = APIRequestFactory().post(
-                        "/x/", {"file": _csv_upload(), "shop_id": "10"},
+                        "/x/",
+                        {"file": _csv_upload(), "shop_id": "10"},
                         format="multipart",
                     )
                     force_authenticate(request, user=_user(role, accessible={10}))

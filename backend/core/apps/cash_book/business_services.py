@@ -63,10 +63,7 @@ class CashBookVATService:
         """VAT rate for a tax code as a fraction (0.15 for 15%), from admin."""
         from apps.settings.tax import admin_rate_for_code, vat_fraction_for_code
 
-        if (
-            tax_code in cls.NON_VAT_SPEC_CODES
-            and admin_rate_for_code(tax_code) is None
-        ):
+        if tax_code in cls.NON_VAT_SPEC_CODES and admin_rate_for_code(tax_code) is None:
             return Decimal("0")
         return vat_fraction_for_code(tax_code)
 

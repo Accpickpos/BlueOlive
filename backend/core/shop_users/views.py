@@ -729,6 +729,17 @@ class SignupView(APIView):
                         is_active=True,
                         tenant_control=True,
                     )
+                    # Start the free trial on the plan picked at signup;
+                    # the tenant pays for it from the Billing page.
+                    from tenancy.subscriptions import (
+                        resolve_signup_plan,
+                        start_trial_subscription,
+                    )
+
+                    start_trial_subscription(
+                        tenant,
+                        resolve_signup_plan(request.data.get("subscription_plan_id")),
+                    )
             except IntegrityError:
                 # The subdomain check above already ran, but two signups can
                 # race between that check and this insert (see the earlier
@@ -857,7 +868,9 @@ class ShopUserViewSet(viewsets.ModelViewSet):
                     "MANAGER users cannot assign the ADMIN or ACCOUNTANT role."
                 )
             if actor_role not in ("ADMIN", "MANAGER") and role != "CASHIER":
-                raise PermissionDenied("Regular users can only assign the CASHIER role.")
+                raise PermissionDenied(
+                    "Regular users can only assign the CASHIER role."
+                )
 
         for shop_id in validated_data.get("shop_ids") or []:
             if not actor.can_access_shop(shop_id):

@@ -1478,9 +1478,6 @@ class EmailDocumentView(APIView):
         document_number = request.data.get("document_number")
         recipient_email = request.data.get("recipient_email")
         html_content = request.data.get("html_content")
-        subject = request.data.get(
-            "subject", f"{document_type.title()} {document_number}"
-        )
 
         # Validate required fields
         if not all([document_type, document_number, recipient_email, html_content]):
@@ -1490,6 +1487,12 @@ class EmailDocumentView(APIView):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+        # e.g. "delivery_note" -> "delivery note" for human-readable text
+        document_label = str(document_type).replace("_", " ")
+        subject = request.data.get("subject") or (
+            f"{document_label.title()} {document_number}"
+        )
 
         # Validate email format
         import re
@@ -1510,7 +1513,7 @@ class EmailDocumentView(APIView):
             # Send the email
             send_mail(
                 subject=subject,
-                message=f"Please find attached your {document_type}: {document_number}",
+                message=f"Please find attached your {document_label}: {document_number}",
                 from_email=f"{sender_name} <{sender_email}>",
                 recipient_list=[recipient_email],
                 html_message=html_content,
@@ -1520,7 +1523,7 @@ class EmailDocumentView(APIView):
             return Response(
                 {
                     "success": True,
-                    "message": f"{document_type.title()} sent to {recipient_email}",
+                    "message": f"{document_label.title()} sent to {recipient_email}",
                 }
             )
 

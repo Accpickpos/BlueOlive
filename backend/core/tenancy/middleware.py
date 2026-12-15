@@ -776,212 +776,91 @@ class UserShopValidationMiddleware:
 
 class SubscriptionMiddleware:
     """
-    Middleware to enforce subscription status on tenant requests.
+    Blocks a tenant's API access once its subscription has lapsed (expired
+    trial, unpaid past the grace period, cancelled and ended, or suspended).
 
-    Checks subscription status on every request and:
-    - Allows access for active subscriptions
-    - Shows warning for trial subscriptions nearing expiry
-    - Shows warning for past due subscriptions
-    - Blocks access for expired/cancelled/suspended subscriptions
+    Uses the same rule as the daily lifecycle job
+    (tenancy.subscription_lifecycle.effective_status), so access ends on
+    time even if the job hasn't run yet today.
 
-    Configuration (via settings):
-    - SUBSCRIPTION_EXEMPT_PATHS: Paths that don't require subscription check
-    - SUBSCRIPTION_GRACE_DAYS: Days to allow access after expiration (default: 3)
-    - SUBSCRIPTION_WARNING_DAYS: Days before expiration to show warning (default: 7)
+    Blocked tenants can still log in, load the dashboard shell (tenant,
+    branding, shops) and use the billing endpoints, so they can pay and
+    get straight back in. Blocked API calls get 403 with
+    error=SUBSCRIPTION_BLOCKED, which the frontend turns into a redirect
+    to the Billing page.
+
+    Settings: SUBSCRIPTION_ENFORCEMENT_ENABLED (kill switch),
+    SUBSCRIPTION_EXEMPT_PATHS (override the list below).
     """
 
-    # Default paths that don't require subscription check
     DEFAULT_EXEMPT_PATHS = [
         "/health/",
+        "/ready/",
         "/metrics/",
         "/static/",
         "/media/",
         "/admin/",
-        "/api/v1/subscription/",  # Subscription API
-        "/api/v1/auth/",  # Authentication
+        "/api/v1/subscription/",  # billing, checkout, gateway webhooks
+        "/api/v1/users/auth/",  # login, logout, profile, token refresh, CSRF
+        "/api/users/auth/",
+        "/api/v1/tenants/",  # current tenant, branding, shops (dashboard shell)
+        "/api/tenants/",
+        "/api/v1/saas-admin/",  # platform owner's own API
     ]
-
-    # Statuses that allow full access
-    ALLOWED_STATUSES = ["TRIAL", "ACTIVE"]
-
-    # Statuses that show warning but allow access
-    WARNING_STATUSES = ["PAST_DUE"]
-
-    # Statuses that block access
-    BLOCKED_STATUSES = ["CANCELLED", "EXPIRED", "SUSPENDED"]
 
     def __init__(self, get_response):
         self.get_response = get_response
-        # Allow customization via settings
         self.exempt_paths = getattr(
             settings, "SUBSCRIPTION_EXEMPT_PATHS", self.DEFAULT_EXEMPT_PATHS
         )
-        self.grace_days = getattr(settings, "SUBSCRIPTION_GRACE_DAYS", 3)
-        self.warning_days = getattr(settings, "SUBSCRIPTION_WARNING_DAYS", 7)
 
     def __call__(self, request):
-        # Check if path is exempt
-        if self._is_exempt(request.path):
+        if not getattr(settings, "SUBSCRIPTION_ENFORCEMENT_ENABLED", True):
+            return self.get_response(request)
+        if any(request.path.startswith(p) for p in self.exempt_paths):
             return self.get_response(request)
 
-        # Check if tenant is available
         tenant = getattr(request, "tenant", None)
-        if not tenant:
-            # No tenant means no subscription check needed
+        if tenant is None:
             return self.get_response(request)
 
-        # Skip for admin users (they should always have access)
-        if hasattr(request, "user") and request.user.is_authenticated:
-            if request.user.is_superuser or getattr(request.user, "is_admin", False):
-                return self.get_response(request)
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated and user.is_superuser:
+            return self.get_response(request)
 
-        # Check subscription status
-        subscription_status = self._check_subscription(tenant, request)
-
-        if subscription_status["blocked"]:
-            # Return subscription blocked response
-            return self._blocked_response(request, subscription_status)
-
-        # Add subscription info to request for views to use
-        request.subscription = subscription_status
-
-        # Add warning header if needed
-        if subscription_status.get("warning"):
-            # Continue with warning
-            pass
-
-        return self.get_response(request)
-
-    def _is_exempt(self, path):
-        """Check if path is exempt from subscription check."""
-        for exempt_path in self.exempt_paths:
-            if path.startswith(exempt_path):
-                return True
-        return False
-
-    def _check_subscription(self, tenant, request):
-        """
-        Check tenant's subscription status.
-
-        Returns dict with:
-        - blocked: bool - whether access should be blocked
-        - status: str - subscription status
-        - warning: str - warning message if applicable
-        - subscription: Subscription object if exists
-        - days_remaining: int - days remaining in billing period
-        """
-        from django.utils import timezone
         from tenancy.models import Subscription
+        from tenancy.subscription_lifecycle import (
+            BLOCKED_STATUSES,
+            effective_status,
+        )
 
-        result = {
-            "blocked": False,
-            "status": None,
-            "warning": None,
-            "subscription": None,
-            "days_remaining": 0,
-        }
+        subscription = (
+            Subscription.objects.filter(tenant_id=tenant.pk)
+            .only("status", "end_date", "trial_end_date", "auto_renew")
+            .first()
+        )
+        if subscription is None:
+            # Tenants without one predate subscriptions at signup; give
+            # them one with `manage.py ensure_subscriptions`, not a lockout.
+            return self.get_response(request)
 
-        try:
-            subscription = Subscription.objects.get(tenant=tenant)
-            result["subscription"] = subscription
-            result["status"] = subscription.status
-            result["days_remaining"] = subscription.days_remaining
-
-            # Check if blocked
-            if subscription.status in self.BLOCKED_STATUSES:
-                result["blocked"] = True
-                result["warning"] = f"Subscription is {subscription.status.lower()}"
-                return result
-
-            # Check for expired
-            if subscription.is_expired and subscription.status not in ["TRIAL"]:
-                result["blocked"] = True
-                result["warning"] = "Subscription has expired"
-                return result
-
-            # Check for warnings
-            if subscription.status in self.WARNING_STATUSES:
-                result["warning"] = (
-                    "Subscription payment is past due. Please update payment method."
-                )
-
-            # Check if trial is expiring soon
-            if subscription.status == "TRIAL" and subscription.trial_end_date:
-                days_until_trial_end = (
-                    subscription.trial_end_date - timezone.now().date()
-                ).days
-                if days_until_trial_end <= self.warning_days:
-                    result["warning"] = (
-                        f"Trial expires in {days_until_trial_end} days. Subscribe to continue using the system."
-                    )
-
-            # Check if subscription is expiring soon
-            days_remaining = subscription.days_remaining
-            if days_remaining <= self.warning_days and subscription.status == "ACTIVE":
-                result["warning"] = (
-                    f"Subscription expires in {days_remaining} days. Please renew to avoid interruption."
-                )
-
-            return result
-
-        except Subscription.DoesNotExist:
-            # No subscription found - allow access with warning
-            result["warning"] = (
-                "No active subscription. Please subscribe to continue using the system."
-            )
-            # For now, we don't block access without subscription
-            # This can be changed to block by setting blocked = True
-            return result
-
-    def _blocked_response(self, request, subscription_status):
-        """
-        Return subscription blocked response.
-
-        Returns JSON response for API requests or HTML page for regular requests.
-        """
-        from django.http import JsonResponse
-        from django.utils import timezone
-
-        status = subscription_status.get("status", "UNKNOWN")
-        warning = subscription_status.get("warning", "Subscription access blocked")
-
-        # Check if there's a grace period. Previously this only checked
-        # self.grace_days > 0 with no comparison against elapsed time, so
-        # any EXPIRED tenant got unconditional, indefinite access as long as
-        # SUBSCRIPTION_GRACE_DAYS was configured — the grace period never
-        # actually ended.
-        subscription = subscription_status.get("subscription")
-        if subscription and status == "EXPIRED" and self.grace_days > 0:
-            days_since_expiry = (timezone.now().date() - subscription.end_date).days
-            if days_since_expiry <= self.grace_days:
-                # Still within the grace period — allow access.
-                return self.get_response(request)
-
-        if request.path.startswith("/api/"):
+        status = effective_status(subscription)
+        if status in BLOCKED_STATUSES:
             return JsonResponse(
                 {
                     "error": "SUBSCRIPTION_BLOCKED",
                     "status": status,
-                    "message": warning,
-                    "subscription": {
-                        "status": status,
-                        "days_remaining": subscription_status.get("days_remaining", 0),
-                    },
+                    "message": {
+                        "EXPIRED": "Your subscription has expired. Pay to restore access.",
+                        "CANCELLED": "Your subscription has ended. Subscribe again to restore access.",
+                        "SUSPENDED": "Your account is suspended. Please contact support.",
+                    }[status],
                 },
                 status=403,
             )
 
-        # For HTML requests, return a simple message
-        # In production, you'd render a proper template
-        return JsonResponse(
-            {
-                "error": "SUBSCRIPTION_BLOCKED",
-                "status": status,
-                "message": warning,
-                "action": "Please contact support or renew your subscription.",
-            },
-            status=403,
-        )
+        request.subscription_status = status
+        return self.get_response(request)
 
 
 def check_tenant_subscription(tenant):

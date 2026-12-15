@@ -8,9 +8,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 
 from django.db import transaction
-from django.db.models.signals import post_save, pre_delete
+from django.db.models.signals import post_save, pre_delete, pre_save
 from django.dispatch import receiver
-from tenancy.models import Shop, Tenant
+from tenancy.models import Shop, SubscriptionPlan, Tenant
 from tenancy.shop_manager import delete_shop_schema
 
 logger = logging.getLogger(__name__)
@@ -99,3 +99,41 @@ def cleanup_shop_schema(sender, instance, **kwargs):
     #     # Don't raise - allow shop deletion to proceed
 
     logger.info(f"Schema '{shop.schema_name}' preserved (automatic deletion disabled)")
+
+
+# ---------------------------------------------------------------------------
+# Subscription plan price changes
+# ---------------------------------------------------------------------------
+
+
+@receiver(pre_save, sender=SubscriptionPlan)
+def remember_old_plan_price(sender, instance, **kwargs):
+    instance._old_price = None
+    if instance.pk:
+        instance._old_price = (
+            SubscriptionPlan.objects.filter(pk=instance.pk)
+            .values_list("price", flat=True)
+            .first()
+        )
+
+
+@receiver(post_save, sender=SubscriptionPlan)
+def sync_changed_plan_price(sender, instance, created, **kwargs):
+    """
+    A plan's price changed: once saved, move its subscribers' recurring
+    billing (PayFast/Stripe) to the new price and email them
+    (tenancy.subscription_lifecycle.sync_plan_price).
+    """
+    old_price = getattr(instance, "_old_price", None)
+    if created or old_price is None or old_price == instance.price:
+        return
+    from tenancy.tasks import sync_plan_price_task
+
+    plan_id = instance.pk
+    transaction.on_commit(lambda: sync_plan_price_task.delay(plan_id, str(old_price)))
+    logger.info(
+        "Plan %s price %s -> %s: queued subscriber sync",
+        instance.slug,
+        old_price,
+        instance.price,
+    )
