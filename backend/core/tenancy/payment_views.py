@@ -7,6 +7,7 @@ Tenant-facing (logged-in tenant ADMIN):
     POST /api/v1/subscription/checkout/     start a payment, returns payment_url
     POST /api/v1/subscription/cancel/       stop renewing at the end of the period
     POST /api/v1/subscription/change-plan/  {"plan_id": n}
+    POST /api/v1/subscription/shop-checkout/ {"quantity": 1} pay for extra shop(s)
 
 Gateway callbacks (called by PayFast / Stripe servers, no login):
     POST /api/v1/subscription/webhooks/payfast/   PayFast ITN
@@ -38,12 +39,23 @@ from .payment_gateway import (
     GatewayNotConfiguredError,
     PaymentGatewayError,
     change_subscription_plan,
+    create_extra_shop_payment,
     create_subscription_payment,
     get_payment_gateway,
     has_active_recurring_billing,
     process_payment_callback,
     resolve_gateway_for_tenant,
     stop_recurring_billing,
+)
+from .pricing import (
+    PlanNotAllowedError,
+    active_shop_count,
+    extra_shop_price,
+    needs_payment_for_new_shop,
+    next_charge,
+    period_amount,
+    plan_for_shop_count,
+    shops_covered,
 )
 from .subscription_lifecycle import effective_status
 
@@ -119,13 +131,18 @@ class BillingSummaryView(APIView):
             )
 
         subscription = (
-            Subscription.objects.select_related("plan").filter(tenant=tenant).first()
+            Subscription.objects.select_related("plan", "pending_plan", "tenant")
+            .filter(tenant=tenant)
+            .first()
         )
         if subscription is None:
             return Response(
                 {"error": "No subscription found"}, status=status.HTTP_404_NOT_FOUND
             )
 
+        shop_count = active_shop_count(tenant)
+        charge = next_charge(subscription, shop_count)
+        current_status = effective_status(subscription)
         gateway_name = resolve_gateway_for_tenant(tenant)
         try:
             gateway_ready = get_payment_gateway(gateway_name).is_configured()
@@ -140,12 +157,27 @@ class BillingSummaryView(APIView):
             is_active=True, is_trial=False
         ).order_by("sort_order", "price")
 
+        def plan_option(p):
+            data = _plan_json(p)
+            # What this plan would cost for the shops they run now, and
+            # whether the shop ladder allows it (too few included shops
+            # would just move them straight back up).
+            data["price_for_your_shops"] = str(period_amount(p, shop_count))
+            data["allowed"] = plan_for_shop_count(p, shop_count) == p
+            return data
+
+        charge_date = (
+            subscription.trial_end_date
+            if current_status == "TRIAL" and subscription.trial_end_date
+            else subscription.end_date
+        )
+
         return Response(
             {
                 "subscription": {
                     # From the dates, so it's right even before today's
                     # lifecycle job has run.
-                    "status": effective_status(subscription),
+                    "status": current_status,
                     "start_date": subscription.start_date,
                     "end_date": subscription.end_date,
                     "trial_end_date": subscription.trial_end_date,
@@ -154,9 +186,31 @@ class BillingSummaryView(APIView):
                     "cancelled_at": subscription.cancelled_at,
                 },
                 "plan": _plan_json(plan),
-                "available_plans": [_plan_json(p) for p in plans],
+                "pending_plan": (
+                    _plan_json(subscription.pending_plan)
+                    if subscription.pending_plan
+                    else None
+                ),
+                "available_plans": [plan_option(p) for p in plans],
+                "shops": {
+                    "count": shop_count,
+                    "included": plan.max_shops,
+                    "covered": shops_covered(subscription),
+                    "extra_shop_price": str(extra_shop_price()),
+                    "needs_payment_for_new_shop": needs_payment_for_new_shop(
+                        subscription, shop_count
+                    ),
+                },
+                "next_charge": {
+                    "amount": str(charge["amount"]),
+                    "plan": _plan_json(charge["plan"]),
+                    "extra_shops": charge["extra_shops"],
+                    "date": charge_date,
+                },
                 "gateway": gateway_name,
-                "can_pay": gateway_ready and plan.price > 0,
+                "can_pay": gateway_ready
+                and charge["amount"] > 0
+                and not charge["plan"].is_trial,
                 "payments": [
                     {
                         "id": p.id,
@@ -164,6 +218,8 @@ class BillingSummaryView(APIView):
                         "currency": p.currency,
                         "status": p.status,
                         "payment_method": p.payment_method,
+                        "purpose": p.purpose,
+                        "quantity": p.quantity,
                         "paid_at": p.paid_at,
                         "created_at": p.created_at,
                     }
@@ -199,7 +255,7 @@ class CheckoutView(APIView):
             return Response(
                 {"error": "No subscription found"}, status=status.HTTP_404_NOT_FOUND
             )
-        if subscription.plan.is_trial:
+        if next_charge(subscription)["plan"].is_trial:
             return Response(
                 {"error": "Choose a paid plan before checking out."},
                 status=status.HTTP_400_BAD_REQUEST,
@@ -299,13 +355,15 @@ class ChangePlanView(APIView):
             subscription, error = _tenant_subscription(request, for_update=True)
             if error:
                 return error
-            if subscription.plan_id == plan.id:
+            if subscription.plan_id == plan.id and subscription.pending_plan_id is None:
                 return Response(
                     {"error": "You're already on this plan."},
                     status=status.HTTP_409_CONFLICT,
                 )
             try:
-                change_subscription_plan(subscription, plan)
+                outcome = change_subscription_plan(subscription, plan)
+            except PlanNotAllowedError as exc:
+                return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
             except PaymentGatewayError as exc:
                 logger.error(
                     "Plan change failed for subscription %s: %s", subscription.id, exc
@@ -317,7 +375,62 @@ class ChangePlanView(APIView):
                     },
                     status=status.HTTP_502_BAD_GATEWAY,
                 )
-        return Response({"plan": _plan_json(plan)})
+        return Response(
+            {
+                "plan": _plan_json(plan),
+                # immediate | scheduled (from effective_date) | unscheduled
+                "outcome": outcome,
+                "effective_date": (
+                    subscription.end_date if outcome == "scheduled" else None
+                ),
+            }
+        )
+
+
+class ShopCheckoutView(APIView):
+    """
+    Pay for extra shop(s) for the current period (the extra-shop price,
+    i.e. Starter's, each). Once the gateway confirms it, the tenant can add
+    the shop(s), and they're in the recurring charge from the next renewal.
+    """
+
+    permission_classes = [IsAuthenticated, IsAdmin]
+
+    def post(self, request):
+        quantity = str(request.data.get("quantity", "1"))
+        if not quantity.isdigit() or not 1 <= int(quantity) <= 20:
+            return Response(
+                {"error": "Choose between 1 and 20 shops."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        subscription, error = _tenant_subscription(request)
+        if error:
+            return error
+        if effective_status(subscription) not in ("ACTIVE", "PAST_DUE"):
+            return Response(
+                {
+                    "error": "Extra shops are only paid for separately on an active "
+                    "subscription. On a trial, just add the shop."
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        try:
+            result = create_extra_shop_payment(subscription, int(quantity))
+        except GatewayNotConfiguredError as exc:
+            logger.error("Shop checkout unavailable: %s", exc)
+            return Response(
+                {"error": "Online payments are not available yet."},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+        except PaymentGatewayError as exc:
+            logger.error(
+                "Shop checkout failed for subscription %s: %s", subscription.id, exc
+            )
+            return Response(
+                {"error": "Could not start the payment. Please try again."},
+                status=status.HTTP_502_BAD_GATEWAY,
+            )
+        return Response(result, status=status.HTTP_201_CREATED)
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,32 @@
 # TODOS
 
+## BEFORE PRODUCTION DEPLOY: make `USE_DEFAULT_TENANT` env-driven
+
+**What:** In `backend/core/core/settings.py`, replace the hard-coded
+`USE_DEFAULT_TENANT = True` with:
+
+```python
+USE_DEFAULT_TENANT = os.environ.get("USE_DEFAULT_TENANT", str(DEBUG)).lower() == "true"
+```
+
+Also: never run `create_dev_tenant` against the production database.
+
+**Why:** The localhost fallback in `tenancy/middleware.py` (`_handle_localhost`)
+sends any request whose Host header is `localhost` or a private IP to the
+tenant with slug `dev`. Production never needs that tenant: real traffic
+resolves the tenant from the JWT, a custom domain or a subdomain, and nginx
+passes the real host through. But the flag is on in every environment today,
+so if a `dev` tenant ever exists in production, a request that reaches Django
+with an IP-address Host would land in it.
+
+**Context:** Raised 2026-12-18 while investigating "Shop not found for
+X-Shop-ID: 3" log noise locally. Deferred until deploy at the user's request.
+
+**Depends on / blocked by:** Nothing. One-line change; local dev keeps
+working because `DEBUG=True` there.
+
+---
+
 ## GL: Cancelled/reversed status for GLBatch and GLStJnl
 
 **What:** Add a cancelled/reversed state to `GLBatch` (currently only tracks

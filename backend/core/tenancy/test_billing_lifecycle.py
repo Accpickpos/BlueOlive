@@ -243,19 +243,34 @@ class ChangePlanTests(_TenantApi):
         sub.refresh_from_db()
         self.assertEqual(sub.plan, self.growth)
 
-    def test_with_recurring_billing_updates_gateway(self):
+    def test_paid_period_switch_is_scheduled_for_period_end(self):
         sub = self._sub("ACTIVE", gateway_subscription_id="pf-token")
         with mock.patch(
-            "tenancy.payment_gateway.PayFastGateway.update_recurring_plan"
+            "tenancy.payment_gateway.PayFastGateway.update_recurring_charge"
         ) as update:
             resp = self.api.post(
                 "/api/v1/subscription/change-plan/", {"plan_id": self.growth.id}
             )
         self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["outcome"], "scheduled")
+        self.assertEqual(resp.data["effective_date"], sub.end_date)
+        # The gateway bills Growth from the next renewal...
         update.assert_called_once()
         self.assertEqual(update.call_args.args[1], self.growth)
+        # ...but this paid period stays on Starter.
         sub.refresh_from_db()
-        self.assertEqual(sub.plan, self.growth)
+        self.assertEqual(sub.plan, self.starter)
+        self.assertEqual(sub.pending_plan, self.growth)
+
+    def test_choosing_current_plan_cancels_scheduled_switch(self):
+        sub = self._sub("ACTIVE", pending_plan=self.growth)
+        resp = self.api.post(
+            "/api/v1/subscription/change-plan/", {"plan_id": self.starter.id}
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.data["outcome"], "unscheduled")
+        sub.refresh_from_db()
+        self.assertIsNone(sub.pending_plan)
 
     def test_rejects_trial_and_unknown_plans(self):
         self._sub("ACTIVE")
@@ -300,7 +315,7 @@ class PriceSyncTests(_Fixture):
             price=Decimal("349.00"), stripe_price_id="price_old"
         )
         with mock.patch(
-            "tenancy.payment_gateway.PayFastGateway.update_recurring_plan"
+            "tenancy.payment_gateway.PayFastGateway.update_recurring_charge"
         ) as update:
             result = sync_plan_price(self.starter.id, Decimal("299.00"))
 

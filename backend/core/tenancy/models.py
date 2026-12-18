@@ -186,6 +186,21 @@ class Subscription(models.Model):
     # so the daily lifecycle job never sends the same reminder twice.
     reminders_sent = models.JSONField(default=dict, blank=True)
 
+    # Plan the tenant switches to when the current paid period ends (plan
+    # changes never re-price a period already paid for). See tenancy/pricing.py.
+    pending_plan = models.ForeignKey(
+        SubscriptionPlan,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        help_text="Plan taking effect at the end of the current period",
+    )
+    # Shops paid for in the current period: the plan's included shops plus
+    # any extra shops bought mid-period. Adding a shop beyond this needs a
+    # payment first.
+    billed_shops = models.PositiveIntegerField(default=0)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -257,8 +272,19 @@ class SubscriptionPayment(models.Model):
         ("MANUAL", "Manual Payment"),
     ]
 
+    PURPOSE_CHOICES = [
+        ("SUBSCRIPTION", "Subscription period"),
+        ("EXTRA_SHOP", "Extra shop(s) for the current period"),
+    ]
+
     subscription = models.ForeignKey(
         Subscription, on_delete=models.CASCADE, related_name="payments"
+    )
+    purpose = models.CharField(
+        max_length=20, choices=PURPOSE_CHOICES, default="SUBSCRIPTION"
+    )
+    quantity = models.PositiveSmallIntegerField(
+        default=1, help_text="Number of extra shops (EXTRA_SHOP payments)"
     )
 
     # Amount

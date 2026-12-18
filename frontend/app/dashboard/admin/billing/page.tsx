@@ -3,18 +3,20 @@
 
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { CreditCard, Loader, CheckCircle2, AlertTriangle, XCircle, RefreshCw } from "lucide-react";
+import Link from "next/link";
+import { CreditCard, Loader, CheckCircle2, AlertTriangle, XCircle, RefreshCw, Store, CalendarClock } from "lucide-react";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import {
   cancelSubscription,
   changeSubscriptionPlan,
   getBillingSummary,
   startCheckout,
+  startShopCheckout,
   type BillingSummary,
 } from "@/lib/api";
 import type { MaybeAxiosError } from "@/lib/types/errors";
 
-type Notice = { kind: "success" | "info" | "error"; text: string } | null;
+type Notice = { kind: "success" | "info" | "error"; text: string; link?: { href: string; label: string } } | null;
 
 const STATUS_STYLES: Record<BillingSummary["subscription"]["status"], { label: string; className: string }> = {
   TRIAL: { label: "Free trial", className: "bg-blue-100 text-blue-800" },
@@ -66,7 +68,7 @@ export default function BillingPage() {
     () => typeof window !== "undefined" && new URLSearchParams(window.location.search).get("blocked") === "1"
   );
   const [returnedAt] = useState(() => Date.now());
-  const [busy, setBusy] = useState<null | "pay" | "cancel" | number>(null);
+  const [busy, setBusy] = useState<null | "pay" | "cancel" | "shop" | number>(null);
   const [actionNotice, setActionNotice] = useState<Notice>(null);
   const [noticeDismissed, setNoticeDismissed] = useState(false);
   const [confirming, setConfirming] = useState<null | "cancel" | number>(null);
@@ -76,10 +78,11 @@ export default function BillingPage() {
     if (returnOutcome || wasBlocked) window.history.replaceState(null, "", window.location.pathname);
   }, [returnOutcome, wasBlocked]);
 
-  const isConfirmed = (data: BillingSummary | undefined) =>
-    !!data?.payments.some(
+  const confirmedPayment = (data: BillingSummary | undefined) =>
+    data?.payments.find(
       (p) => p.status === "SUCCEEDED" && p.paid_at && new Date(p.paid_at).getTime() > returnedAt - 15 * 60_000
     );
+  const isConfirmed = (data: BillingSummary | undefined) => !!confirmedPayment(data);
 
   const queryClient = useQueryClient();
   const { data: billing, isLoading, error, refetch } = useQuery({
@@ -102,8 +105,15 @@ export default function BillingPage() {
   } else if (returnOutcome === "cancelled") {
     notice = { kind: "info", text: "Payment cancelled. You have not been charged." };
   } else if (returnOutcome === "success") {
-    notice = isConfirmed(billing)
-      ? { kind: "success", text: "Payment confirmed. Thank you, your subscription is active." }
+    const confirmed = confirmedPayment(billing);
+    notice = confirmed
+      ? confirmed.purpose === "EXTRA_SHOP"
+        ? {
+            kind: "success",
+            text: `Payment confirmed. You can now add ${confirmed.quantity === 1 ? "your new shop" : `${confirmed.quantity} more shops`}.`,
+            link: { href: "/dashboard/admin", label: "Add shop" },
+          }
+        : { kind: "success", text: "Payment confirmed. Thank you, your subscription is active." }
       : pollsDone >= 10
         ? {
             kind: "info",
@@ -133,6 +143,19 @@ export default function BillingPage() {
     }
   };
 
+  const handleShopCheckout = async () => {
+    setBusy("shop");
+    setActionNotice(null);
+    setNoticeDismissed(false);
+    try {
+      const { payment_url } = await startShopCheckout(1);
+      window.location.assign(payment_url);
+    } catch (err: unknown) {
+      setActionNotice({ kind: "error", text: errorText(err, "Could not start the payment. Please try again.") });
+      setBusy(null);
+    }
+  };
+
   const handleCancel = async () => {
     setBusy("cancel");
     setConfirming(null);
@@ -151,17 +174,20 @@ export default function BillingPage() {
     }
   };
 
-  const handleChangePlan = async (planId: number, recurring: boolean) => {
+  const handleChangePlan = async (planId: number) => {
     setBusy(planId);
     setConfirming(null);
     setNoticeDismissed(false);
     try {
-      const { plan: newPlan } = await changeSubscriptionPlan(planId);
+      const { plan: newPlan, outcome, effective_date } = await changeSubscriptionPlan(planId);
       setActionNotice({
         kind: "success",
-        text: recurring
-          ? `You're now on the ${newPlan.name} plan. The new price is charged from your next renewal.`
-          : `You're now on the ${newPlan.name} plan.`,
+        text:
+          outcome === "scheduled"
+            ? `You'll move to the ${newPlan.name} plan on ${formatDate(effective_date)}, when your current paid period ends. You pay the ${newPlan.name} price from then.`
+            : outcome === "unscheduled"
+              ? `Plan change cancelled. You stay on the ${newPlan.name} plan.`
+              : `You're now on the ${newPlan.name} plan.`,
       });
       await refetch();
     } catch (err: unknown) {
@@ -204,6 +230,12 @@ export default function BillingPage() {
   const paidByRecurring = subscription.has_recurring_billing && subscription.status === "ACTIVE";
   const cancelPending = !subscription.auto_renew && ["TRIAL", "ACTIVE", "PAST_DUE"].includes(subscription.status);
   const canCancel = subscription.auto_renew && ["TRIAL", "ACTIVE", "PAST_DUE"].includes(subscription.status);
+  const inPaidPeriod = ["ACTIVE", "PAST_DUE"].includes(subscription.status);
+  const { shops, next_charge: nextCharge, pending_plan: pendingPlan } = billing;
+  const extraShopPrice = formatMoney(shops.extra_shop_price, plan.currency);
+  const nextChargeLabel = `${formatMoney(nextCharge.amount, nextCharge.plan.currency)} (${nextCharge.plan.name}${
+    nextCharge.extra_shops ? ` + ${nextCharge.extra_shops} extra shop${nextCharge.extra_shops === 1 ? "" : "s"}` : ""
+  })`;
   const payLabel = cancelPending
     ? "Resubscribe"
     : subscription.status === "ACTIVE"
@@ -226,7 +258,7 @@ export default function BillingPage() {
           </CardTitle>
         </CardHeader>
         <CardContent>
-          <div className="grid gap-4 sm:grid-cols-3 mb-6">
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4 mb-4">
             <Stat label="Price" value={plan.is_trial ? "Free" : `${formatMoney(plan.price, plan.currency)} / ${period}`} />
             <Stat
               label={subscription.status === "TRIAL" ? "Trial ends" : cancelPending ? "Access until" : "Paid until"}
@@ -235,11 +267,44 @@ export default function BillingPage() {
               hintClassName={remaining <= 7 ? "text-amber-700" : undefined}
             />
             <Stat
+              label="Shops"
+              value={`${shops.count} of ${plan.max_shops >= 999 ? "unlimited" : plan.max_shops} included`}
+              hint={
+                shops.count > plan.max_shops
+                  ? `${shops.count - plan.max_shops} extra at ${extraShopPrice} each`
+                  : `Extra shops ${extraShopPrice} each`
+              }
+            />
+            <Stat
               label="Renewal"
               value={paidByRecurring ? "Automatic" : cancelPending ? "Cancelled" : "Manual"}
               hint={paidByRecurring ? `Charged via ${gatewayName}` : cancelPending ? "You won't be charged again" : undefined}
             />
           </div>
+
+          {!cancelPending && !["EXPIRED", "CANCELLED", "SUSPENDED"].includes(subscription.status) && !plan.is_trial && (
+            <p className="text-sm text-gray-700 mb-4">
+              <span className="text-gray-500">{paidByRecurring ? "Next charge" : "Next payment"}:</span>{" "}
+              <span className="font-medium">{nextChargeLabel}</span> on {formatDate(nextCharge.date)}
+            </p>
+          )}
+
+          {pendingPlan && (
+            <div className="mb-4 flex items-start gap-2 rounded-lg border border-blue-200 bg-blue-50 p-3 text-sm text-blue-900">
+              <CalendarClock className="h-4 w-4 mt-0.5 shrink-0" />
+              <span className="flex-1">
+                Switching to the <strong>{pendingPlan.name}</strong> plan on {formatDate(subscription.end_date)}, when this
+                paid period ends.
+              </span>
+              <button
+                onClick={() => handleChangePlan(plan.id)}
+                disabled={busy !== null}
+                className="underline whitespace-nowrap disabled:opacity-60"
+              >
+                {busy === plan.id ? "Cancelling…" : `Stay on ${plan.name}`}
+              </button>
+            </div>
+          )}
 
           <StatusMessage summary={billing} remaining={remaining} cancelPending={cancelPending} />
 
@@ -267,6 +332,23 @@ export default function BillingPage() {
             <p className="text-sm text-gray-600">
               Online payment isn&apos;t available yet. Please contact support to pay for your subscription.
             </p>
+          )}
+
+          {inPaidPeriod && shops.needs_payment_for_new_shop && billing.can_pay && (
+            <div className="mt-6 pt-4 border-t flex items-center gap-3 flex-wrap">
+              <Store className="h-5 w-5 text-gray-500" />
+              <span className="text-sm text-gray-700 flex-1 min-w-[12rem]">
+                All {shops.covered} shop{shops.covered === 1 ? "" : "s"} you pay for are in use. Need another? Pay{" "}
+                {extraShopPrice} for this month; after that it&apos;s part of your monthly charge.
+              </span>
+              <button
+                onClick={handleShopCheckout}
+                disabled={busy !== null}
+                className="px-4 py-2 rounded-lg border border-blue-600 text-blue-700 hover:bg-blue-50 disabled:opacity-60"
+              >
+                {busy === "shop" ? "Redirecting…" : `Pay ${extraShopPrice} for 1 extra shop`}
+              </button>
+            </div>
           )}
 
           {canCancel && (
@@ -307,9 +389,15 @@ export default function BillingPage() {
             <div className="grid gap-4 sm:grid-cols-2">
               {billing.available_plans.map((p) => {
                 const current = p.id === plan.id;
+                const scheduled = pendingPlan?.id === p.id;
+                const forYourShops = p.price_for_your_shops ?? p.price;
+                const notAllowed = p.allowed === false;
                 const pPeriod = PERIOD_LABELS[p.billing_period_days] ?? `${p.billing_period_days} days`;
                 return (
-                  <div key={p.id} className={`rounded-lg border p-4 flex flex-col ${current ? "border-blue-500 ring-1 ring-blue-500" : ""}`}>
+                  <div
+                    key={p.id}
+                    className={`rounded-lg border p-4 flex flex-col ${current ? "border-blue-500 ring-1 ring-blue-500" : ""} ${notAllowed ? "opacity-60" : ""}`}
+                  >
                     <div className="flex items-baseline justify-between gap-2">
                       <span className="font-semibold">{p.name}</span>
                       <span className="tabular-nums">
@@ -319,20 +407,34 @@ export default function BillingPage() {
                     </div>
                     {p.description && <p className="text-sm text-gray-600 mt-1">{p.description}</p>}
                     <p className="text-xs text-gray-500 mt-1">
-                      Up to {p.max_shops} shop{p.max_shops === 1 ? "" : "s"} · {p.max_users} users
+                      {p.max_shops >= 999 ? "Unlimited shops" : `${p.max_shops} shop${p.max_shops === 1 ? "" : "s"} included`} ·{" "}
+                      {p.max_users} users
                     </p>
+                    {forYourShops !== p.price && (
+                      <p className="text-xs text-gray-700 mt-1">
+                        {formatMoney(forYourShops, p.currency)} / {pPeriod} for your {shops.count} shops
+                      </p>
+                    )}
                     <div className="mt-auto pt-3">
                       {current ? (
-                        <span className="text-sm font-medium text-blue-700">Your current plan</span>
+                        <span className="text-sm font-medium text-blue-700">
+                          {pendingPlan ? `Current plan until ${formatDate(subscription.end_date)}` : "Your current plan"}
+                        </span>
+                      ) : scheduled ? (
+                        <span className="text-sm font-medium text-blue-700">From {formatDate(subscription.end_date)}</span>
+                      ) : notAllowed ? (
+                        <span className="text-xs text-gray-500">
+                          You have {shops.count} shops: this plan includes {p.max_shops}, so a bigger plan applies.
+                        </span>
                       ) : confirming === p.id ? (
                         <div className="flex items-center gap-2 flex-wrap text-sm">
                           <span className="text-gray-700">
-                            {subscription.has_recurring_billing
-                              ? `Switch? ${formatMoney(p.price, p.currency)} is charged from your next renewal.`
-                              : `Switch to ${p.name}?`}
+                            {inPaidPeriod
+                              ? `Switch on ${formatDate(subscription.end_date)}? From then you pay ${formatMoney(forYourShops, p.currency)} / ${pPeriod}.`
+                              : `Switch to ${p.name} now? You'll pay ${formatMoney(forYourShops, p.currency)} / ${pPeriod}.`}
                           </span>
                           <button
-                            onClick={() => handleChangePlan(p.id, subscription.has_recurring_billing)}
+                            onClick={() => handleChangePlan(p.id)}
                             disabled={busy !== null}
                             className="px-3 py-1.5 rounded-lg bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-60"
                           >
@@ -378,6 +480,7 @@ export default function BillingPage() {
                 <thead>
                   <tr className="text-left text-gray-500 border-b">
                     <th className="py-2 pr-4 font-medium">Date</th>
+                    <th className="py-2 pr-4 font-medium">For</th>
                     <th className="py-2 pr-4 font-medium">Amount</th>
                     <th className="py-2 pr-4 font-medium">Method</th>
                     <th className="py-2 font-medium">Status</th>
@@ -387,6 +490,9 @@ export default function BillingPage() {
                   {payments.map((p) => (
                     <tr key={p.id} className="border-b last:border-0">
                       <td className="py-2 pr-4">{formatDate(p.paid_at || p.created_at)}</td>
+                      <td className="py-2 pr-4">
+                        {p.purpose === "EXTRA_SHOP" ? `Extra shop${p.quantity === 1 ? "" : ` ×${p.quantity}`}` : "Subscription"}
+                      </td>
                       <td className="py-2 pr-4 tabular-nums">{formatMoney(p.amount, p.currency)}</td>
                       <td className="py-2 pr-4">{p.payment_method === "PAYFAST" ? "PayFast" : p.payment_method === "STRIPE" ? "Card (Stripe)" : p.payment_method}</td>
                       <td className={`py-2 font-medium ${PAYMENT_STATUS_STYLES[p.status] ?? ""}`}>
@@ -471,7 +577,17 @@ function NoticeBanner({ notice, onClose }: { notice: NonNullable<Notice>; onClos
   return (
     <div className={`mb-6 flex items-start gap-2 rounded-lg border p-3 text-sm ${styles.box}`} role="status">
       <Icon className={`h-4 w-4 mt-0.5 shrink-0 ${confirming ? "animate-spin" : ""}`} />
-      <span className="flex-1">{notice.text}</span>
+      <span className="flex-1">
+        {notice.text}
+        {notice.link && (
+          <>
+            {" "}
+            <Link href={notice.link.href} className="font-medium underline">
+              {notice.link.label}
+            </Link>
+          </>
+        )}
+      </span>
       <button onClick={onClose} className="opacity-60 hover:opacity-100" aria-label="Dismiss">
         ×
       </button>

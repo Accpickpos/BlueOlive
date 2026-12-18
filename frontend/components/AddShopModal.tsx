@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { createShop } from '@/lib/api';
+import { createShop, startShopCheckout } from '@/lib/api';
 import { X } from 'lucide-react';
 import type { MaybeAxiosError } from '@/lib/types/errors';
 
@@ -19,7 +19,23 @@ export default function AddShopModal({ isOpen, onClose, onSuccess }: AddShopModa
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [isSetupInProgress, setIsSetupInProgress] = useState(false);
-  const [_createdShop, setCreatedShop] = useState<any>(null);
+  const [_createdShop, setCreatedShop] = useState<{ id: number; name: string } | null>(null);
+  // Set when the plan's shops are all in use: the next shop must be paid
+  // for first (backend answers 402 SHOP_PAYMENT_REQUIRED).
+  const [paymentRequired, setPaymentRequired] = useState<{ price: string; currency: string; detail: string } | null>(null);
+  const [redirectingToPay, setRedirectingToPay] = useState(false);
+
+  const handlePayForShop = async () => {
+    setRedirectingToPay(true);
+    setError('');
+    try {
+      const { payment_url } = await startShopCheckout(1);
+      window.location.assign(payment_url);
+    } catch (err: unknown) {
+      setError((err as MaybeAxiosError).response?.data?.error || 'Could not start the payment. Please try again.');
+      setRedirectingToPay(false);
+    }
+  };
   const router = useRouter();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -61,6 +77,12 @@ export default function AddShopModal({ isOpen, onClose, onSuccess }: AddShopModa
           router.push(`/dashboard/admin?shopCreating=true&shopName=${encodeURIComponent(name)}`);
           onSuccess();
         }, 2000);
+      } else if (
+        (err as MaybeAxiosError).response?.status === 402 &&
+        (err as MaybeAxiosError).response?.data?.error === 'SHOP_PAYMENT_REQUIRED'
+      ) {
+        const data = (err as MaybeAxiosError).response?.data as { extra_shop_price: string; currency: string; detail: string };
+        setPaymentRequired({ price: data.extra_shop_price, currency: data.currency, detail: data.detail });
       } else {
         setError((err as MaybeAxiosError).response?.data?.detail || (err as MaybeAxiosError).message || 'Failed to create shop');
       }
@@ -139,6 +161,30 @@ export default function AddShopModal({ isOpen, onClose, onSuccess }: AddShopModa
               <p className="text-xs text-gray-500 mt-0.5">The main/central location of your business</p>
             </label>
           </div>
+
+          {paymentRequired && (
+            <div className="p-4 rounded-lg border border-amber-200 bg-amber-50 text-sm text-amber-900 space-y-3">
+              <p className="font-medium">This shop needs to be paid for first</p>
+              <p>
+                Every shop your plan includes is in use. Each extra shop costs{' '}
+                <strong>
+                  {paymentRequired.currency} {Number(paymentRequired.price).toFixed(2)}
+                </strong>{' '}
+                per month: pay for this month now, and it&apos;s added to your monthly charge from your next renewal.
+                After paying, come back and create the shop.
+              </p>
+              <button
+                type="button"
+                onClick={handlePayForShop}
+                disabled={redirectingToPay}
+                className="w-full px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 disabled:opacity-60"
+              >
+                {redirectingToPay
+                  ? 'Redirecting to payment…'
+                  : `Pay ${paymentRequired.currency} ${Number(paymentRequired.price).toFixed(2)} for 1 extra shop`}
+              </button>
+            </div>
+          )}
 
           <div className="flex gap-3 pt-4">
             <button

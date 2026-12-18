@@ -36,7 +36,18 @@ def extend_subscription(subscription):
     Extends from whichever is later, the current end date or today, so a
     tenant paying after their subscription lapsed gets a full period from
     the day they paid instead of a period that already ended.
+
+    The new period is on the plan the payment was for (see
+    tenancy.pricing.next_charge: a scheduled switch, moved up the shop
+    ladder if needed) and covers the shops the tenant has now.
     """
+    from tenancy.pricing import next_charge
+
+    charge = next_charge(subscription)
+    subscription.plan = charge["plan"]
+    subscription.pending_plan = None
+    subscription.billed_shops = max(charge["plan"].max_shops, charge["shops"])
+
     period_days = subscription.plan.billing_period_days
     today = date.today()
     base = (
@@ -63,7 +74,29 @@ def extend_subscription(subscription):
             "status",
             "auto_renew",
             "cancelled_at",
+            "plan",
+            "pending_plan",
+            "billed_shops",
         ]
+    )
+
+
+def apply_extra_shop_payment(payment):
+    """
+    An extra-shop payment went through: the tenant may now run that many
+    more shops this period, and the recurring charge is updated so those
+    shops are billed from the next renewal.
+    """
+    subscription = payment.subscription
+    from tenancy.pricing import shops_covered
+
+    subscription.billed_shops = shops_covered(subscription) + payment.quantity
+    subscription.save(update_fields=["billed_shops"])
+    logger.info(
+        "Subscription %s: +%s paid shop(s), now covers %s",
+        subscription.id,
+        payment.quantity,
+        subscription.billed_shops,
     )
 
 
@@ -105,9 +138,21 @@ class PaymentGateway:
         """Names of the settings this gateway still needs before it can take payments."""
         raise NotImplementedError
 
-    def create_payment(self, subscription, amount, description=""):
+    def create_payment(
+        self,
+        subscription,
+        amount,
+        description="",
+        purpose="SUBSCRIPTION",
+        quantity=1,
+        plan=None,
+    ):
         """
         Create a payment session / hosted-checkout link.
+
+        purpose SUBSCRIPTION starts recurring billing of `amount` per period
+        of `plan` (default: the subscription's plan); EXTRA_SHOP is a
+        one-off charge for `quantity` extra shops this period.
 
         Returns:
             dict: {
@@ -293,16 +338,27 @@ class PayFastGateway(PaymentGateway):
     # Public API
     # ------------------------------------------------------------------
 
-    def create_payment(self, subscription, amount, description=""):
-        """Create a PayFast once-off / ad-hoc payment link."""
+    def create_payment(
+        self,
+        subscription,
+        amount,
+        description="",
+        purpose="SUBSCRIPTION",
+        quantity=1,
+        plan=None,
+    ):
+        """Create a PayFast payment link: recurring subscription, or a once-off extra-shop charge."""
         from tenancy.models import SubscriptionPayment
 
+        plan = plan or subscription.plan
         payment = SubscriptionPayment.objects.create(
             subscription=subscription,
             amount=amount,
             currency="ZAR",
             payment_method="PAYFAST",
             status="PENDING",
+            purpose=purpose,
+            quantity=quantity,
             description=description
             or f"Subscription payment for {subscription.tenant.name}",
         )
@@ -315,18 +371,23 @@ class PayFastGateway(PaymentGateway):
             "notify_url": getattr(settings, "PAYFAST_NOTIFY_URL", ""),
             "m_payment_id": str(payment.id),
             "amount": f"{amount:.2f}",
-            "item_name": description or f"Subscription - {subscription.plan.name}",
-            "item_description": f"Subscription for {subscription.tenant.name}",
+            "item_name": description or f"Subscription - {plan.name}",
+            "item_description": f"BlueOlive for {subscription.tenant.name}",
             "custom_int1": str(subscription.id),
             "custom_str1": str(subscription.tenant.id),
+        }
+        if purpose == "SUBSCRIPTION":
             # Recurring billing: PayFast charges the card on every period
             # and sends us an ITN (with the same token) for each charge.
-            "subscription_type": "1",  # 1 = recurring
-            "billing_date": date.today().strftime("%Y-%m-%d"),
-            "recurring_amount": f"{amount:.2f}",
-            "frequency": self._frequency_for_plan(subscription.plan),
-            "cycles": "0",  # 0 = indefinite
-        }
+            data.update(
+                {
+                    "subscription_type": "1",  # 1 = recurring
+                    "billing_date": date.today().strftime("%Y-%m-%d"),
+                    "recurring_amount": f"{amount:.2f}",
+                    "frequency": self._frequency_for_plan(plan),
+                    "cycles": "0",  # 0 = indefinite
+                }
+            )
 
         data["signature"] = self._generate_signature(data)
 
@@ -387,7 +448,12 @@ class PayFastGateway(PaymentGateway):
             return {"status": "failed", "error": "Payment not found"}
 
         gross_amount = data.get("amount_gross", "0")
-        if not self._verify_amount(payment, gross_amount):
+        # The first ITN for a payment must match what we asked for (guards a
+        # tampered checkout link). Later ITNs on the same m_payment_id are
+        # recurring charges, whose amount we set via the API when the plan
+        # or shop count changed, so they legitimately differ.
+        is_first_itn = payment.status != "SUCCEEDED"
+        if is_first_itn and not self._verify_amount(payment, gross_amount):
             logger.error(
                 "PayFast ITN: amount mismatch for payment %s (expected %s, got %s)",
                 payment_id,
@@ -437,6 +503,21 @@ class PayFastGateway(PaymentGateway):
                 ).exists():
                     logger.info("PayFast ITN %s already processed", pf_payment_id)
                     return {"status": "success", "duplicate": True}
+
+                if payment.purpose == "EXTRA_SHOP":
+                    if payment.status == "SUCCEEDED":
+                        return {"status": "success", "duplicate": True}
+                    payment.status = "SUCCEEDED"
+                    payment.paid_at = timezone.now()
+                    payment.gateway_payment_id = pf_payment_id
+                    payment.gateway_reference = data.get("m_payment_id", "")
+                    payment.gateway_response = dict(data)
+                    payment.save()
+                    apply_extra_shop_payment(payment)
+                    transaction.on_commit(
+                        lambda: sync_recurring_charge_safely(subscription.pk)
+                    )
+                    return {"status": "success", "payment": payment}
 
                 if payment.status == "SUCCEEDED":
                     # A recurring charge: record it as its own payment.
@@ -581,26 +662,29 @@ class PayFastGateway(PaymentGateway):
         # the tenant keeps access until the end_date they already paid for.
         return self.cancel_subscription(gateway_subscription_id)
 
-    def update_recurring_plan(self, subscription, plan):
+    def update_recurring_charge(self, subscription, plan, shop_count):
         """
-        Charge `plan`'s price (and period) from the next recurring charge on.
-        PayFast's API takes the amount in cents.
+        From the next recurring charge on, bill `plan` for `shop_count`
+        shops (tenancy.pricing.period_amount). PayFast takes cents.
         """
+        from tenancy.pricing import period_amount
+
         token = subscription.gateway_subscription_id
         if not token:
             raise PaymentGatewayError("Subscription has no PayFast token")
+        amount = period_amount(plan, shop_count)
         self._api_request(
             "PATCH",
             f"/subscriptions/{token}/update",
             {
                 "amount": int(
-                    (plan.price * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+                    (amount * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
                 ),
                 "frequency": self._frequency_for_plan(plan),
             },
         )
         logger.info(
-            "PayFast subscription %s now bills %s (%s)", token, plan.price, plan.slug
+            "PayFast subscription %s now bills %s (%s)", token, amount, plan.slug
         )
 
     def refund_payment(self, gateway_payment_id, amount=None, reason=""):
@@ -751,32 +835,106 @@ class StripeGateway(PaymentGateway):
     # Public API
     # ------------------------------------------------------------------
 
-    def create_payment(self, subscription, amount, description=""):
+    def _extra_shop_price_id(self, plan):
+        """
+        The recurring Stripe Price for one extra shop, billed on `plan`'s
+        interval. Found by lookup_key, so there's no ID to store and a new
+        extra-shop price (Starter price change) simply gets a new key.
+        """
+        from tenancy.pricing import extra_shop_price
+
+        interval, interval_count = self._interval_for_plan(plan)
+        currency = (plan.currency or "ZAR").lower()
+        unit_amount = int(
+            (extra_shop_price() * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        )
+        lookup_key = (
+            f"blueolive-extra-shop-{currency}-{unit_amount}-{interval}{interval_count}"
+        )
+        found = self.stripe.Price.list(lookup_keys=[lookup_key], limit=1)
+        if found.data:
+            return found.data[0].id
+        price = self.stripe.Price.create(
+            currency=currency,
+            unit_amount=unit_amount,
+            recurring={"interval": interval, "interval_count": interval_count},
+            product_data={"name": "Extra shop"},
+            lookup_key=lookup_key,
+            idempotency_key=f"price-{lookup_key}",
+        )
+        return price.id
+
+    def _subscription_line_items(self, plan, shop_count):
+        from tenancy.pricing import extra_shops
+
+        items = [{"price": self._get_or_create_price(plan), "quantity": 1}]
+        extras = extra_shops(plan, shop_count)
+        if extras:
+            items.append({"price": self._extra_shop_price_id(plan), "quantity": extras})
+        return items
+
+    def create_payment(
+        self,
+        subscription,
+        amount,
+        description="",
+        purpose="SUBSCRIPTION",
+        quantity=1,
+        plan=None,
+    ):
         """
         Create a Stripe Checkout Session (hosted checkout page).
-        The session is in 'subscription' mode so Stripe manages
-        recurring billing automatically.
+
+        SUBSCRIPTION: 'subscription' mode, so Stripe bills every period: one
+        item for the plan plus an "Extra shop" item for shops beyond it.
+        EXTRA_SHOP: 'payment' mode, a one-off charge for `quantity` shops.
         """
         from tenancy.models import SubscriptionPayment
+        from tenancy.pricing import active_shop_count
 
+        plan = plan or subscription.plan
+        currency = (plan.currency or "ZAR").lower()
         payment = SubscriptionPayment.objects.create(
             subscription=subscription,
             amount=amount,
-            currency=subscription.plan.currency or "ZAR",
+            currency=currency.upper(),
             payment_method="STRIPE",
             status="PENDING",
+            purpose=purpose,
+            quantity=quantity,
             description=description
             or f"Subscription payment for {subscription.tenant.name}",
         )
 
         try:
-            price_id = self._get_or_create_price(subscription.plan)
             customer_id = self._get_or_create_customer(subscription.tenant)
+            if purpose == "EXTRA_SHOP":
+                unit_amount = int(
+                    (amount / quantity * 100).quantize(
+                        Decimal("1"), rounding=ROUND_HALF_UP
+                    )
+                )
+                mode = "payment"
+                line_items = [
+                    {
+                        "price_data": {
+                            "currency": currency,
+                            "unit_amount": unit_amount,
+                            "product_data": {"name": "Extra shop (this period)"},
+                        },
+                        "quantity": quantity,
+                    }
+                ]
+            else:
+                mode = "subscription"
+                line_items = self._subscription_line_items(
+                    plan, active_shop_count(subscription.tenant)
+                )
             session = self.stripe.checkout.Session.create(
                 customer=customer_id,
                 payment_method_types=["card"],
-                line_items=[{"price": price_id, "quantity": 1}],
-                mode="subscription",
+                line_items=line_items,
+                mode=mode,
                 success_url=_with_query(
                     getattr(settings, "STRIPE_SUCCESS_URL", ""),
                     "session_id={CHECKOUT_SESSION_ID}",
@@ -786,6 +944,7 @@ class StripeGateway(PaymentGateway):
                     "subscription_id": str(subscription.id),
                     "tenant_id": str(subscription.tenant.id),
                     "payment_id": str(payment.id),
+                    "purpose": purpose,
                 },
                 idempotency_key=f"checkout-{payment.id}",
             )
@@ -881,6 +1040,18 @@ class StripeGateway(PaymentGateway):
                 if obj.get("payment_status") not in ("paid", "no_payment_required"):
                     # e.g. a delayed payment method; a later event settles it.
                     return {"status": "pending"}
+
+                if payment.purpose == "EXTRA_SHOP":
+                    payment.status = "SUCCEEDED"
+                    payment.paid_at = timezone.now()
+                    payment.gateway_payment_id = obj.get("payment_intent") or ""
+                    payment.gateway_reference = obj.get("id", "")
+                    payment.gateway_response = {"event_id": event.get("id", "")}
+                    payment.save()
+                    apply_extra_shop_payment(payment)
+                    sub_pk = payment.subscription_id
+                    transaction.on_commit(lambda: sync_recurring_charge_safely(sub_pk))
+                    return {"status": "success", "payment": payment}
 
                 payment.status = "SUCCEEDED"
                 payment.paid_at = timezone.now()
@@ -1074,20 +1245,47 @@ class StripeGateway(PaymentGateway):
         )
         return True
 
-    def update_recurring_plan(self, subscription, plan):
-        """Bill `plan`'s price from the next renewal on (no proration)."""
+    def update_recurring_charge(self, subscription, plan, shop_count):
+        """
+        From the next renewal on, bill `plan` plus an "Extra shop" item for
+        each shop beyond it (no proration: the current period is paid).
+        """
+        from tenancy.pricing import extra_shops
+
         sub_id = subscription.gateway_subscription_id
         try:
             stripe_sub = self.stripe.Subscription.retrieve(sub_id)
-            item_id = stripe_sub["items"]["data"][0]["id"]
+            plan_item, extra_item = None, None
+            for item in stripe_sub["items"]["data"]:
+                key = item["price"]["lookup_key"] or ""
+                if key.startswith("blueolive-extra-shop-"):
+                    extra_item = item
+                else:
+                    plan_item = plan_item or item
+            if plan_item is None:
+                raise PaymentGatewayError("Stripe subscription has no plan item")
+
+            items = [{"id": plan_item["id"], "price": self._get_or_create_price(plan)}]
+            extras = extra_shops(plan, shop_count)
+            if extras:
+                entry = {"price": self._extra_shop_price_id(plan), "quantity": extras}
+                if extra_item is not None:
+                    entry["id"] = extra_item["id"]
+                items.append(entry)
+            elif extra_item is not None:
+                items.append({"id": extra_item["id"], "deleted": True})
+
             self.stripe.Subscription.modify(
-                sub_id,
-                items=[{"id": item_id, "price": self._get_or_create_price(plan)}],
-                proration_behavior="none",
+                sub_id, items=items, proration_behavior="none"
             )
-        except (self.stripe.StripeError, KeyError, IndexError) as exc:
-            raise PaymentGatewayError(f"Stripe plan update failed: {exc}") from exc
-        logger.info("Stripe subscription %s now on plan %s", sub_id, plan.slug)
+        except self.stripe.StripeError as exc:
+            raise PaymentGatewayError(f"Stripe update failed: {exc}") from exc
+        logger.info(
+            "Stripe subscription %s now bills %s + %s extra shop(s)",
+            sub_id,
+            plan.slug,
+            extras,
+        )
 
     def cancel_subscription(self, gateway_subscription_id):
         """Cancel a Stripe subscription immediately."""
@@ -1208,28 +1406,63 @@ def get_payment_gateway(gateway_name: str = None, tenant=None) -> PaymentGateway
 # ---------------------------------------------------------------------------
 
 
-def create_subscription_payment(subscription, gateway_name=None):
-    """
-    Create a hosted-checkout payment link for a subscription.
-    Gateway is auto-selected from the tenant's country if not specified.
-
-    Returns:
-        dict: { 'payment_url': str, 'payment_id': str, 'gateway': str }
-    """
-    gateway = get_payment_gateway(
-        gateway_name=gateway_name,
-        tenant=subscription.tenant,
-    )
+def _configured_gateway(tenant, gateway_name=None):
+    gateway = get_payment_gateway(gateway_name=gateway_name, tenant=tenant)
     missing = gateway.missing_settings()
     if missing:
         raise GatewayNotConfiguredError(
             f"{type(gateway).__name__} is not configured; missing: {', '.join(missing)}"
         )
-    amount = subscription.plan.price
-    if amount <= 0:
+    return gateway
+
+
+def create_subscription_payment(subscription, gateway_name=None):
+    """
+    Hosted-checkout link to pay for the next period and start recurring
+    billing. The amount is the next period's plan (a scheduled switch,
+    moved up the shop ladder if needed) for the shops the tenant runs now
+    (tenancy.pricing.next_charge).
+
+    Returns:
+        dict: { 'payment_url': str, 'payment_id': str, 'gateway': str }
+    """
+    from tenancy.pricing import next_charge
+
+    gateway = _configured_gateway(subscription.tenant, gateway_name)
+    charge = next_charge(subscription)
+    plan = charge["plan"]
+    if plan.is_trial or charge["amount"] <= 0:
         raise PaymentGatewayError("This plan is free; there is nothing to pay.")
-    description = f"{subscription.plan.name} - {subscription.tenant.name}"
-    return gateway.create_payment(subscription, amount, description)
+    description = f"{plan.name} - {subscription.tenant.name}"
+    if charge["extra_shops"]:
+        description += f" (+{charge['extra_shops']} extra shop{'s' if charge['extra_shops'] != 1 else ''})"
+    return gateway.create_payment(
+        subscription, charge["amount"], description, plan=plan
+    )
+
+
+def create_extra_shop_payment(subscription, quantity=1, gateway_name=None):
+    """
+    Hosted-checkout link for a one-off charge of `quantity` extra shops
+    for the current period, at the extra-shop (Starter) price each.
+    """
+    from tenancy.pricing import extra_shop_price
+
+    if subscription.status not in ("ACTIVE", "PAST_DUE"):
+        raise PaymentGatewayError(
+            "Extra shops are paid for mid-period; subscribe first."
+        )
+    gateway = _configured_gateway(subscription.tenant, gateway_name)
+    unit = extra_shop_price()
+    if unit <= 0:
+        raise PaymentGatewayError("No extra-shop price is configured.")
+    return gateway.create_payment(
+        subscription,
+        unit * quantity,
+        f"{quantity} extra shop{'s' if quantity != 1 else ''} - {subscription.tenant.name}",
+        purpose="EXTRA_SHOP",
+        quantity=quantity,
+    )
 
 
 def process_payment_callback(gateway_name: str, data: dict, **kwargs):
@@ -1291,18 +1524,136 @@ def stop_recurring_billing(subscription):
     logger.info("Subscription %s will not renew", subscription.id)
 
 
+def sync_recurring_charge(subscription):
+    """
+    Make the gateway's next recurring charge match the next period's plan
+    and the shops the tenant runs now. No-op without recurring billing
+    (manual payers are charged the right amount at checkout).
+
+    Raises PaymentGatewayError if the gateway refuses.
+    """
+    from tenancy.pricing import next_charge
+
+    if not has_active_recurring_billing(subscription):
+        return False
+    charge = next_charge(subscription)
+    gateway = get_payment_gateway(gateway_name_for_subscription(subscription))
+    gateway.update_recurring_charge(subscription, charge["plan"], charge["shops"])
+    return True
+
+
+def sync_recurring_charge_safely(subscription_id):
+    """sync_recurring_charge for background use: logs failures instead of raising."""
+    from tenancy.models import Subscription
+
+    subscription = (
+        Subscription.objects.select_related("plan", "pending_plan", "tenant")
+        .filter(pk=subscription_id)
+        .first()
+    )
+    if subscription is None:
+        return False
+    try:
+        return sync_recurring_charge(subscription)
+    except PaymentGatewayError:
+        logger.exception(
+            "Could not update the recurring charge for subscription %s; "
+            "the next renewal may be for the old amount",
+            subscription_id,
+        )
+        return False
+
+
 def change_subscription_plan(subscription, plan):
     """
-    Move the subscription to `plan`. With recurring billing running, the
-    gateway charges the new price from the next renewal on; otherwise the
-    new price applies to the next payment the tenant makes.
+    Switch to `plan`.
+
+    - On a free trial (or with no paid period running): immediately.
+    - With a paid period running: at the end of it (pending_plan), so the
+      period already paid for isn't re-priced; recurring billing charges
+      the new plan from the next renewal. Choosing the current plan again
+      cancels a scheduled switch.
+
+    Raises PlanNotAllowedError if the shop ladder wouldn't allow `plan`
+    (too few included shops for the shops the tenant runs), and
+    PaymentGatewayError if the gateway refuses (nothing is changed).
+
+    Returns 'immediate', 'scheduled' or 'unscheduled'.
     """
-    if has_active_recurring_billing(subscription):
-        gateway = get_payment_gateway(gateway_name_for_subscription(subscription))
-        gateway.update_recurring_plan(subscription, plan)
-    subscription.plan = plan
-    subscription.save(update_fields=["plan"])
-    logger.info("Subscription %s moved to plan %s", subscription.id, plan.slug)
+    from tenancy.pricing import (
+        PAID_PERIOD_STATUSES,
+        PlanNotAllowedError,
+        active_shop_count,
+        plan_for_shop_count,
+    )
+
+    shops = active_shop_count(subscription.tenant)
+    required = plan_for_shop_count(plan, shops)
+    if required != plan:
+        raise PlanNotAllowedError(
+            f"With {shops} shops you're on {required.name} or a bigger plan."
+        )
+
+    previous_pending = subscription.pending_plan
+    if subscription.status not in PAID_PERIOD_STATUSES:
+        subscription.plan = plan
+        subscription.pending_plan = None
+        outcome = "immediate"
+    elif plan == subscription.plan:
+        subscription.pending_plan = None
+        outcome = "unscheduled"
+    else:
+        subscription.pending_plan = plan
+        outcome = "scheduled"
+
+    sync_recurring_charge(subscription)  # raises before anything is saved
+    subscription.save(update_fields=["plan", "pending_plan"])
+    logger.info(
+        "Subscription %s plan change %s: %s (was pending %s)",
+        subscription.id,
+        outcome,
+        plan.slug,
+        previous_pending.slug if previous_pending else None,
+    )
+    return outcome
+
+
+def after_shop_count_changed(tenant):
+    """
+    A tenant added or removed a shop. Move them up the plan ladder if
+    they've reached a bigger plan's included shops (immediately on a
+    trial, from the next period otherwise) and update the recurring charge
+    so it covers the shops they now run. Never moves a plan down.
+    """
+    from tenancy.models import Subscription
+    from tenancy.pricing import (
+        PAID_PERIOD_STATUSES,
+        active_shop_count,
+        next_period_plan,
+        plan_for_shop_count,
+    )
+
+    subscription = (
+        Subscription.objects.select_related("plan", "pending_plan", "tenant")
+        .filter(tenant=tenant)
+        .first()
+    )
+    if subscription is None:
+        return
+    shops = active_shop_count(tenant)
+    current = next_period_plan(subscription)
+    target = plan_for_shop_count(current, shops)
+    if target != current:
+        if subscription.status in PAID_PERIOD_STATUSES:
+            subscription.pending_plan = target
+        else:
+            subscription.plan = target
+            subscription.pending_plan = None
+        subscription.save(update_fields=["plan", "pending_plan"])
+        logger.info(
+            "Tenant %s reached %s shops: moving to %s", tenant.id, shops, target.slug
+        )
+    sync_recurring_charge_safely(subscription.pk)
 
 
 def cancel_tenant_subscription(subscription):
