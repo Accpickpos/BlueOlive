@@ -610,6 +610,10 @@ export interface BillingPlan {
   is_trial: boolean;
   max_shops: number;
   max_users: number;
+  /** Only in available_plans: this plan's price for the shops the tenant runs now. */
+  price_for_your_shops?: string;
+  /** Only in available_plans: false if the tenant has more shops than the plan ladder allows on it. */
+  allowed?: boolean;
 }
 
 export interface BillingSummary {
@@ -623,7 +627,23 @@ export interface BillingSummary {
     cancelled_at: string | null;
   };
   plan: BillingPlan;
+  /** Plan taking effect when the current paid period ends. */
+  pending_plan: BillingPlan | null;
   available_plans: BillingPlan[];
+  shops: {
+    count: number;
+    included: number;
+    /** Shops this period covers (included + extra shops already paid for). */
+    covered: number;
+    extra_shop_price: string;
+    needs_payment_for_new_shop: boolean;
+  };
+  next_charge: {
+    amount: string;
+    plan: BillingPlan;
+    extra_shops: number;
+    date: string;
+  };
   gateway: 'payfast' | 'stripe';
   can_pay: boolean;
   payments: {
@@ -632,6 +652,8 @@ export interface BillingSummary {
     currency: string;
     status: 'PENDING' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'REFUNDED' | 'VOIDED';
     payment_method: string;
+    purpose: 'SUBSCRIPTION' | 'EXTRA_SHOP';
+    quantity: number;
     paid_at: string | null;
     created_at: string;
   }[];
@@ -648,9 +670,23 @@ export async function cancelSubscription(): Promise<{ cancelled: boolean; access
   return res.data;
 }
 
-/** Switches plan; with automatic billing the new price applies from the next renewal. */
-export async function changeSubscriptionPlan(planId: number): Promise<{ plan: BillingPlan }> {
+/**
+ * Switches plan: immediately on a trial, otherwise at the end of the paid
+ * period (outcome 'scheduled', from effective_date). Choosing the current
+ * plan again cancels a scheduled switch ('unscheduled').
+ */
+export async function changeSubscriptionPlan(planId: number): Promise<{
+  plan: BillingPlan;
+  outcome: 'immediate' | 'scheduled' | 'unscheduled';
+  effective_date: string | null;
+}> {
   const res = await api.post('/api/v1/subscription/change-plan/', { plan_id: planId });
+  return res.data;
+}
+
+/** Pays for extra shop(s) for the current period; returns the checkout URL to redirect to. */
+export async function startShopCheckout(quantity = 1): Promise<{ payment_url: string; payment_id: string; gateway: string }> {
+  const res = await api.post('/api/v1/subscription/shop-checkout/', { quantity });
   return res.data;
 }
 

@@ -210,7 +210,7 @@ class ShopViewSet(viewsets.ModelViewSet):
         tenant = get_current_tenant()
         if tenant:
             # Query from public database, not tenant database
-            return Shop.objects.using("default").filter(tenant=tenant)
+            return Shop.objects.using("default").filter(tenant=tenant).order_by("id")
         return Shop.objects.none()
 
     def get_permissions(self):
@@ -233,6 +233,67 @@ class ShopViewSet(viewsets.ModelViewSet):
             return [IsAdmin()]
         else:
             return [IsTenantMember()]
+
+    # --- Shop billing (tenancy/pricing.py) ---------------------------------
+    # A paid-up tenant at the shops their period covers must pay for the
+    # next shop first (POST /api/v1/subscription/shop-checkout/); trial
+    # tenants add shops freely. Every change in shop count re-checks the
+    # plan ladder and the recurring charge.
+
+    def create(self, request, *args, **kwargs):
+        from tenancy.pricing import (
+            active_shop_count,
+            extra_shop_price,
+            needs_payment_for_new_shop,
+        )
+
+        tenant = get_current_tenant()
+        subscription = (
+            Subscription.objects.select_related("plan").filter(tenant=tenant).first()
+            if tenant
+            else None
+        )
+        if subscription is not None and needs_payment_for_new_shop(subscription):
+            price = extra_shop_price()
+            return Response(
+                {
+                    "error": "SHOP_PAYMENT_REQUIRED",
+                    "detail": (
+                        f"Your plan covers {active_shop_count(tenant)} shop(s). Each extra shop is "
+                        f"{subscription.plan.currency} {price:,.2f} per period: pay for it first, "
+                        "then add the shop."
+                    ),
+                    "extra_shop_price": str(price),
+                    "currency": subscription.plan.currency,
+                },
+                status=status.HTTP_402_PAYMENT_REQUIRED,
+            )
+        response = super().create(request, *args, **kwargs)
+        self._shop_count_changed(tenant)
+        return response
+
+    def perform_update(self, serializer):
+        was_active = serializer.instance.is_active
+        super().perform_update(serializer)
+        if serializer.instance.is_active != was_active:
+            self._shop_count_changed(serializer.instance.tenant)
+
+    def perform_destroy(self, instance):
+        tenant = instance.tenant
+        super().perform_destroy(instance)
+        self._shop_count_changed(tenant)
+
+    @staticmethod
+    def _shop_count_changed(tenant):
+        if tenant is None:
+            return
+        from tenancy.payment_gateway import after_shop_count_changed
+
+        try:
+            after_shop_count_changed(tenant)
+        except Exception:
+            # Billing bookkeeping must never fail the shop change itself.
+            logger.exception("Shop billing update failed for tenant %s", tenant.id)
 
     @action(detail=True, methods=["get"], permission_classes=[IsTenantMember])
     def check_setup_status(self, request, pk=None):

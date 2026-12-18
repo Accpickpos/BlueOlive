@@ -8,6 +8,7 @@ from .payment_views import (
     CancelSubscriptionView,
     ChangePlanView,
     CheckoutView,
+    ShopCheckoutView,
     payfast_itn,
     stripe_webhook,
 )
@@ -17,6 +18,9 @@ urlpatterns = [
     path("checkout/", CheckoutView.as_view(), name="subscription-checkout"),
     path("cancel/", CancelSubscriptionView.as_view(), name="subscription-cancel"),
     path("change-plan/", ChangePlanView.as_view(), name="subscription-change-plan"),
+    path(
+        "shop-checkout/", ShopCheckoutView.as_view(), name="subscription-shop-checkout"
+    ),
     path("webhooks/payfast/", payfast_itn, name="payfast-itn"),
     path("webhooks/stripe/", stripe_webhook, name="stripe-webhook"),
 ]

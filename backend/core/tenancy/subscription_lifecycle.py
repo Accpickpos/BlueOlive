@@ -82,6 +82,19 @@ def _money(plan):
     return f"{plan.currency} {plan.price:,.2f}"
 
 
+def _next_charge_text(subscription):
+    """e.g. 'ZAR 898.00 (Growth + 1 extra shop)': the next period's real price."""
+    from .pricing import next_charge
+
+    charge = next_charge(subscription)
+    plan = charge["plan"]
+    text = f"{plan.currency} {charge['amount']:,.2f} ({plan.name}"
+    if charge["extra_shops"]:
+        n = charge["extra_shops"]
+        text += f" + {n} extra shop{'s' if n != 1 else ''}"
+    return text + ")"
+
+
 def _email(subscription, kind, about_date, subject, body):
     """
     Send one billing email to the tenant, once per (kind, about_date).
@@ -143,7 +156,8 @@ def _send_due_emails(subscription, today):
                 end,
                 f"Your BlueOlive trial ends in {days} day{'s' if days != 1 else ''}",
                 f"Your free trial of the {plan.name} plan ends on {end:%d %B %Y}. "
-                f"Subscribe for {_money(plan)} to keep using BlueOlive without interruption.",
+                f"Subscribe for {_next_charge_text(subscription)} to keep using BlueOlive "
+                "without interruption.",
             )
         return
 
@@ -168,7 +182,7 @@ def _send_due_emails(subscription, today):
                 subscription.end_date,
                 f"Your BlueOlive subscription renews in {days} day{'s' if days != 1 else ''}",
                 f"Your {plan.name} subscription is paid until {subscription.end_date:%d %B %Y}. "
-                f"Pay {_money(plan)} before then to avoid interruption.",
+                f"Pay {_next_charge_text(subscription)} before then to avoid interruption.",
             )
         return
 
@@ -250,17 +264,27 @@ def process_subscriptions(today=None):
 
 def sync_plan_price(plan_id, old_price=None):
     """
-    After a plan's price changed: switch every subscriber with recurring
-    billing to the new price at their gateway (from their next charge),
-    and email every current subscriber about it.
+    After a plan's price changed: update every affected subscriber's
+    recurring charge at their gateway (from their next charge), and email
+    the tenants on (or switching to) that plan.
+
+    Affected: subscribers on the plan or switching to it, plus, when it's
+    the extra-shop plan (Starter), everyone paying for extra shops.
 
     Returns {'updated': n, 'failed': [subscription ids], 'emailed': n}.
     """
+    from django.db.models import Q
+
     from .payment_gateway import (
         PaymentGatewayError,
-        gateway_name_for_subscription,
-        get_payment_gateway,
         has_active_recurring_billing,
+        sync_recurring_charge,
+    )
+    from .pricing import (
+        active_shop_count,
+        extra_shop_plan,
+        extra_shops,
+        next_period_plan,
     )
 
     plan = SubscriptionPlan.objects.get(id=plan_id)
@@ -272,16 +296,24 @@ def sync_plan_price(plan_id, old_price=None):
         plan.stripe_price_id = ""
         plan.save(update_fields=["stripe_price_id"])
 
-    subscribers = Subscription.objects.select_related("tenant", "plan").filter(
-        plan=plan, status__in=("TRIAL", "ACTIVE", "PAST_DUE")
+    live = Subscription.objects.select_related("tenant", "plan", "pending_plan").filter(
+        status__in=("TRIAL", "ACTIVE", "PAST_DUE")
     )
-    for subscription in subscribers:
+    is_extra_shop_plan = extra_shop_plan() == plan
+    if not is_extra_shop_plan:
+        live = live.filter(Q(plan=plan) | Q(pending_plan=plan))
+
+    for subscription in live:
+        on_plan = plan in (subscription.plan, subscription.pending_plan)
+        pays_extras = is_extra_shop_plan and extra_shops(
+            next_period_plan(subscription), active_shop_count(subscription.tenant)
+        )
+        if not (on_plan or pays_extras):
+            continue
+
         if has_active_recurring_billing(subscription):
             try:
-                gateway = get_payment_gateway(
-                    gateway_name_for_subscription(subscription)
-                )
-                gateway.update_recurring_plan(subscription, plan)
+                sync_recurring_charge(subscription)
                 result["updated"] += 1
             except PaymentGatewayError:
                 logger.exception(
@@ -293,17 +325,29 @@ def sync_plan_price(plan_id, old_price=None):
 
         was = f" from {plan.currency} {old_price:,.2f}" if old_price is not None else ""
         when = (
-            f"from your next payment after {subscription.end_date:%d %B %Y}"
-            if subscription.status != "TRIAL"
-            else "when your trial ends"
+            "when your trial ends"
+            if subscription.status == "TRIAL"
+            else f"from your next payment after {subscription.end_date:%d %B %Y}"
         )
+        if on_plan:
+            subject = f"Your BlueOlive {plan.name} plan price is changing"
+            body = (
+                f"The price of the {plan.name} plan changes{was} to {_money(plan)} per period, "
+                f"{when}. You don't need to do anything."
+            )
+        else:
+            subject = "The price of extra shops on BlueOlive is changing"
+            body = (
+                f"Each shop beyond your plan's included shops is billed at the {plan.name} "
+                f"price, which changes{was} to {_money(plan)} per period, {when}. "
+                "You don't need to do anything."
+            )
         if _email(
             subscription,
-            f"price_change_{plan.price}",
+            f"price_change_{plan.slug}_{plan.price}",
             date.today(),
-            f"Your BlueOlive {plan.name} plan price is changing",
-            f"The price of the {plan.name} plan changes{was} to {_money(plan)} per period, "
-            f"{when}. You don't need to do anything.",
+            subject,
+            body,
         ):
             result["emailed"] += 1
 
